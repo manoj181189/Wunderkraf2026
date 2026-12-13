@@ -1,7 +1,7 @@
 import { autoRegisterWorker } from '../../lib/workerUtils';
 import React, { useState } from 'react';
-import { ArrowLeft, SearchCheck, Play, Pause, Square, Zap, Undo2, XCircle, Check, Layers, AlertCircle, PlusCircle, Users, Box, Search, ShieldCheck, Calendar, Clock, CheckCircle2, AlertTriangle, Filter, ArrowUp, ArrowDown, ArrowUpDown, FileSpreadsheet } from 'lucide-react';
-import { FactoryState, Job, ProductType, RunningBatch } from '../../types';
+import { ArrowLeft, SearchCheck, Play, Pause, Square, Zap, Undo2, XCircle, Check, X, Pencil, Layers, AlertCircle, PlusCircle, Users, Box, Search, ShieldCheck, Calendar, Clock, CheckCircle2, AlertTriangle, Filter, ArrowUp, ArrowDown, ArrowUpDown, FileSpreadsheet } from 'lucide-react';
+import { FactoryState, Job, ProductType, RunningBatch, LogEntry } from '../../types';
 import { PRODUCTS, DEPT_WORKERS, DEFAULT_PCS_PER_KG_MAP } from '../../lib/constants';
 import { getCurrentExpectedShift, getJobAllReels, getJobAllGsms, calculateCratePieces, calculateDeskBalance } from '../../lib/utils';
 import { getNumberingMaster, generateQCInspectionBatchId } from '../../lib/numberingMaster';
@@ -27,10 +27,10 @@ export const QCView: React.FC<QCViewProps> = ({
 }) => {
   const { jobs, shiftConfig } = state;
   const qcFloorWorkers = (state.floorWorkers || []).filter(w => w.department === 'QC');
-  const qcInspectors = qcFloorWorkers.map(w => w.name);
+  const qcInspectors = Array.from(new Set(qcFloorWorkers.map(w => w.name)));
   const qcWorkers = qcInspectors.length > 0
     ? qcInspectors
-    : (state.deptWorkers?.['QC'] || DEPT_WORKERS['QC'] || ['QC_RAMESH', 'QC_DINESH', 'QC_ANIL']);
+    : Array.from(new Set(state.deptWorkers?.['QC'] || DEPT_WORKERS['QC'] || ['QC_RAMESH', 'QC_DINESH', 'QC_ANIL']));
 
   const currentSupervisor = currentUser?.username || 'qc_supervisor';
 
@@ -56,6 +56,7 @@ export const QCView: React.FC<QCViewProps> = ({
   const [rejectedPiecesInput, setRejectedPiecesInput] = useState('0');
   const [scrapKg, setScrapKg] = useState('0');
   const [selectedActiveBatchId, setSelectedActiveBatchId] = useState('');
+  const [tableTab, setTableTab] = useState<'ACTIVE' | 'COMPLETED' | 'ALL'>('ACTIVE');
   const [tableSearch, setTableSearch] = useState('');
   const [sortColumn, setSortColumn] = useState<string>('id');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
@@ -100,6 +101,74 @@ export const QCView: React.FC<QCViewProps> = ({
   // Genealogy Modal state
   const [genealogyModalJob, setGenealogyModalJob] = useState<Job | null>(null);
 
+  const [toastBanner, setToastBanner] = useState<{ type: 'error' | 'success' | 'info'; message: string } | null>(null);
+  const showToast = (message: string, type: 'error' | 'success' | 'info' = 'info') => {
+    setToastBanner({ type, message });
+    setTimeout(() => {
+      setToastBanner((prev) => (prev?.message === message ? null : prev));
+    }, 5500);
+  };
+
+  // Edit Completed QC Entry Modal State
+  const [editingCompletedJob, setEditingCompletedJob] = useState<Job | null>(null);
+  const [editAvailQcCrates, setEditAvailQcCrates] = useState('');
+  const [editTotalQcPieces, setEditTotalQcPieces] = useState('');
+  const [editQcLoosePcs, setEditQcLoosePcs] = useState('');
+  const [editQcRemark, setEditQcRemark] = useState('');
+
+  const handleOpenEditQcJob = (job: Job) => {
+    setEditingCompletedJob(job);
+    setEditAvailQcCrates(String(job.availableQcCrates ?? 0));
+    setEditTotalQcPieces(String(job.totalQcPieces ?? 0));
+    setEditQcLoosePcs(String(job.qcLoosePcs ?? 0));
+    setEditQcRemark(job.customRemark || '');
+  };
+
+  const handleSaveEditedQcJob = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCompletedJob) return;
+
+    const newCrates = Math.max(0, parseFloat(editAvailQcCrates) || 0);
+    const newQcPieces = Math.max(0, parseInt(editTotalQcPieces, 10) || 0);
+    const newLoosePcs = Math.max(0, parseInt(editQcLoosePcs, 10) || 0);
+    const newRemark = editQcRemark.trim();
+
+    const updatedJobs = jobs.map((j) => {
+      if (j.id !== editingCompletedJob.id) return j;
+      return {
+        ...j,
+        availableQcCrates: newCrates,
+        totalQcPieces: newQcPieces,
+        qcLoosePcs: newLoosePcs,
+        customRemark: newRemark || j.customRemark
+      };
+    });
+
+    const now = new Date();
+    const auditLog: LogEntry = {
+      jobId: editingCompletedJob.id,
+      product: editingCompletedJob.product,
+      stage: 'QC',
+      machine: 'QC-EDIT',
+      shift,
+      action: `✏️ Completed QC Entry Edited: Avail Packing Crates=${newCrates}, Approved Pcs=${newQcPieces.toLocaleString()}, Loose Pcs=${newLoosePcs} | By ${currentSupervisor}`,
+      worker: currentSupervisor,
+      user: currentSupervisor,
+      rawDate: now.toISOString().split('T')[0],
+      timestamp: now.toLocaleString()
+    };
+
+    onSaveState({
+      ...state,
+      jobs: updatedJobs,
+      logs: [...(state.logs || []), auditLog]
+    });
+
+    const savedId = editingCompletedJob.id;
+    setEditingCompletedJob(null);
+    showToast(`Completed QC entry updated for Job ${savedId} (${newCrates} Crates / ${newQcPieces.toLocaleString()} Pcs).`, 'success');
+  };
+
   // Formed crates queue: Any job with available crates waiting for QC inspection
   let pendingFormedJobs = jobs.filter((j) => ((j.availableForQcCrates || 0) + (j.availableFormingCrates || 0)) > 0);
   if (filterProduct) {
@@ -122,7 +191,8 @@ export const QCView: React.FC<QCViewProps> = ({
 
   const activeBatchObj =
     activeBatches.find((item) => item.batch?.batchId === selectedActiveBatchId) ||
-    (activeBatches.length === 1 ? activeBatches[0] : null);
+    activeBatches[0] ||
+    null;
 
   const effectiveQcPcs = activeBatchObj?.batch?.pcsPerCrate || activeBatchObj?.job.pcsPerCrateForming || (activeBatchObj ? state.crateCapacityMaster?.[activeBatchObj.job.product]?.formingPcs : 7000) || 7000;
 
@@ -136,32 +206,36 @@ export const QCView: React.FC<QCViewProps> = ({
   // Bilaterally integrated: Rejected Pieces and Scrap KG represent the SAME rejection.
   const liveTotalDefects = liveRejectedPcs;
 
-  const liveIsEntireBatch = activeBatchObj ? (liveCratesDone === activeBatchObj.batch.issuedQty || ( (liveLooseDone > 0 ? (liveCratesDone - 1) * effectiveQcPcs + liveLooseDone : liveCratesDone * effectiveQcPcs) + liveTotalDefects >= liveInputPieces - 100)) : false;
+  const liveComputedOutput =
+    liveCratesDone > 0 && liveLooseDone > 0
+      ? (liveCratesDone - 1) * effectiveQcPcs + liveLooseDone
+      : liveCratesDone * effectiveQcPcs + liveLooseDone;
+  const liveIsEntireBatch = activeBatchObj ? (liveCratesDone === activeBatchObj.batch.issuedQty || (liveComputedOutput + liveTotalDefects >= liveInputPieces - 100)) : false;
 
-  const liveApprovedPcs = liveIsEntireBatch 
+  const liveApprovedPcs = liveIsEntireBatch
     ? Math.max(0, liveInputPieces - liveTotalDefects)
-    : (liveLooseDone > 0 ? (liveCratesDone - 1) * effectiveQcPcs + liveLooseDone : liveCratesDone * effectiveQcPcs);
+    : liveComputedOutput;
 
   const handleStartInspection = (e: React.FormEvent) => {
     e.preventDefault();
     if (!inspectorName.trim()) {
-      alert('⚠️ Mandatory: QC Inspector Name is required!');
+      showToast('Mandatory: QC Inspector Name is required!', 'error');
       return;
     }
     if (!selectedPendingJobId) {
-      alert('Please select a Formed Crates Job from queue!');
+      showToast('Please select a Formed Crates Job from queue!', 'error');
       return;
     }
     const cratesCount = parseInt(issueCratesQty, 10) || 0;
     if (cratesCount <= 0) {
-      alert('Please enter valid crates quantity to inspect!');
+      showToast('Please enter valid crates quantity to inspect!', 'error');
       return;
     }
 
     const job = jobs.find((j) => j.id === selectedPendingJobId);
     const totalAvailFormed = (job?.availableForQcCrates || 0) + (job?.availableFormingCrates || 0);
     if (!job || totalAvailFormed < cratesCount) {
-      alert(`Insufficient formed crates! Available: ${totalAvailFormed}`);
+      showToast(`Insufficient formed crates! Available: ${totalAvailFormed}`, 'error');
       return;
     }
 
@@ -304,14 +378,9 @@ export const QCView: React.FC<QCViewProps> = ({
       setIssueCratesQty('');
       setSelectedPendingJobId('');
       setSelectedActiveBatchId(existingBatch.batchId);
-      alert(
-        `✅ Crate Top-up Successful!\n\n` +
-        `• Inspector: ${cleanInspector}\n` +
-        `• Job: ${job.id} (${job.product})\n` +
-        `• Previously: ${prevQty} Crates (${prevPieces.toLocaleString()} Pcs)\n` +
-        `• Newly Given: +${cratesCount} Crates (+${inputPieces.toLocaleString()} Pcs)\n` +
-        `• Total in Hand: ${newTotalQty} Crates (${newTotalPieces.toLocaleString()} Pcs)\n\n` +
-        `Due to being the same product, a duplicate entry was not created; the quantity has been updated in the existing record.`
+      showToast(
+        `Crate Top-up saved for ${cleanInspector} on Job ${job.id}: +${cratesCount} Crates added (Total in hand: ${newTotalQty} Crates / ${newTotalPieces.toLocaleString()} Pcs).`,
+        'success'
       );
       return;
     }
@@ -417,21 +486,21 @@ export const QCView: React.FC<QCViewProps> = ({
     setIssueCratesQty('');
     setSelectedPendingJobId('');
     setSelectedActiveBatchId(batchId);
-    alert(`✅ QC Inspection Started for Job ${job.id} (${cratesCount} Crates Issued to ${cleanInspector})!`);
+    showToast(`QC Inspection Started for Job ${job.id} (${cratesCount} Crates issued to ${cleanInspector}).`, 'success');
   };
 
   const handleConfirmForwardPartial = () => {
     if (!activeBatchObj) return;
     const qty = parseInt(forwardQtyInput, 10) || 0;
     if (qty <= 0) {
-      alert('Please enter a valid crates quantity to forward!');
+      showToast('Please enter a valid crates quantity to forward!', 'error');
       return;
     }
 
     const { job, batch } = activeBatchObj;
     const curIssued = batch.issuedQty || 0;
     if (qty > curIssued) {
-      alert(`Cannot forward more than currently inspected batch qty (${curIssued} Crates)!`);
+      showToast(`Cannot forward more than currently inspected batch qty (${curIssued} Crates)!`, 'error');
       return;
     }
 
@@ -477,7 +546,7 @@ export const QCView: React.FC<QCViewProps> = ({
 
     setIsForwardModalOpen(false);
     setForwardQtyInput('');
-    alert(`✅ Success! Passed ${qty} QC Approved Crates to Finished Stock. Remaining under inspection: ${remainingQty} Crates.`);
+    showToast(`Passed ${qty} QC Approved Crates to Finished Stock (Remaining under inspection: ${remainingQty} Crates).`, 'success');
   };
 
   const handleConfirmTopupCrates = (overrideQty?: number) => {
@@ -485,13 +554,13 @@ export const QCView: React.FC<QCViewProps> = ({
     const { job, batch } = activeBatchObj;
     const addCount = overrideQty !== undefined ? overrideQty : (parseInt(topupQtyInput, 10) || 0);
     if (addCount <= 0) {
-      alert('⚠️ Please enter valid crates quantity to add!');
+      showToast('Please enter a valid crates quantity to add!', 'error');
       return;
     }
 
     const availableStock = (job.availableForQcCrates || 0) + (job.availableFormingCrates || 0);
     if (availableStock < addCount) {
-      alert(`⚠️ Insufficient formed stock! Available: ${availableStock} Crates`);
+      showToast(`Insufficient formed stock! Available: ${availableStock} Crates`, 'error');
       return;
     }
 
@@ -538,18 +607,50 @@ export const QCView: React.FC<QCViewProps> = ({
       const newAvailForQc = Math.max(0, (j.availableForQcCrates || 0) - deductForQc);
       const newAvailForming = Math.max(0, (j.availableFormingCrates || 0) - deductForming);
 
+      let remBatchDeduct = addCount;
+      const preferredLot = batch.sourceLotId || '';
       return {
         ...j,
         availableForQcCrates: newAvailForQc,
         availableFormingCrates: newAvailForming,
         isReadyForQcInspection: (newAvailForQc + newAvailForming) > 0,
         runningBatches: (j.runningBatches || []).map((b) => {
-          if (b.batchId !== batch.batchId) return b;
-          return {
-            ...b,
-            issuedQty: newTotal,
-            inputPieces: newTotalPieces
-          };
+          if (b.batchId === batch.batchId) {
+            return {
+              ...b,
+              issuedQty: newTotal,
+              inputPieces: newTotalPieces
+            };
+          }
+          if ((b.stage === 'Forming' || b.machine?.startsWith('Forming')) && remBatchDeduct > 0) {
+            if (b.slices && b.slices.length > 0) {
+              const updatedSlices = b.slices.map((slice) => {
+                if (remBatchDeduct > 0 && (!preferredLot || slice.sliceId === preferredLot)) {
+                  const sliceTotal = slice.producedQty || 0;
+                  const sliceConsumed = slice.consumedQty || 0;
+                  const sliceRem = Math.max(0, sliceTotal - sliceConsumed);
+                  if (sliceRem > 0) {
+                    const dec = Math.min(sliceRem, remBatchDeduct);
+                    remBatchDeduct -= dec;
+                    return { ...slice, consumedQty: sliceConsumed + dec };
+                  }
+                }
+                return slice;
+              });
+              const totalConsumed = updatedSlices.reduce((sum, s) => sum + (s.consumedQty || 0), 0);
+              return { ...b, consumedQty: Math.max(b.consumedQty || 0, totalConsumed), slices: updatedSlices };
+            } else {
+              const totalP = b.producedQty || 0;
+              const consumedP = b.consumedQty || 0;
+              const remP = Math.max(0, totalP - consumedP);
+              if (remP > 0 && (!preferredLot || b.batchId === preferredLot)) {
+                const dec = Math.min(remP, remBatchDeduct);
+                remBatchDeduct -= dec;
+                return { ...b, consumedQty: consumedP + dec };
+              }
+            }
+          }
+          return b;
         })
       };
     });
@@ -576,17 +677,7 @@ export const QCView: React.FC<QCViewProps> = ({
 
     setIsTopupModalOpen(false);
     setTopupQtyInput('2');
-    alert(
-      `✅ Crate Top-up Successful!\n\n` +
-      `• Inspector: ${batch.worker}\n` +
-      `• Job: ${job.id} (${job.product})\n` +
-      `• Added: +${addCount} Crates
-` +
-      `• Total in Hand Now: ${newTotal} Crates
-
-` +
-      `No separate new entry created, total crates ${newTotal} updated in the record.`
-    );
+    showToast(`Added +${addCount} Crates to ${batch.worker} on Job ${job.id} (Total in hand: ${newTotal} Crates).`, 'success');
   };
 
   const handleConfirmQuickUnissue = () => {
@@ -596,12 +687,16 @@ export const QCView: React.FC<QCViewProps> = ({
     if (curIssued <= 0) {
       setIsUnissueModalOpen(false);
       setSelectedActiveBatchId('');
-      alert('⚠️ This batch has no issued crates left to return.');
+      showToast('This batch has no issued crates left to return.', 'error');
       return;
     }
     const qty = parseInt(unissueQtyInput, 10) || 0;
+    if (qty <= 0) {
+      showToast('Please enter a valid return quantity (> 0)!', 'error');
+      return;
+    }
     if (qty > curIssued) {
-      alert(`Cannot un-issue more than currently issued crates count (${curIssued})!`);
+      showToast(`Cannot un-issue more than currently issued crates count (${curIssued})!`, 'error');
       return;
     }
 
@@ -724,13 +819,19 @@ export const QCView: React.FC<QCViewProps> = ({
     if (remaining === 0) {
       setSelectedActiveBatchId('');
     }
-    alert(`✅ Issue Return Successful! Returned ${qty} Formed Crates back to Forming Stock.`);
+    showToast(`Returned ${qty} Formed Crates back to Forming Stock.`, 'success');
   };
 
   const handleResume = () => {
-    if (!activeBatchObj) return alert('Select batch to resume!');
+    if (!activeBatchObj) {
+      showToast('Select batch to resume!', 'error');
+      return;
+    }
     const { job, batch } = activeBatchObj;
-    if (batch.status === 'Running') return alert('Batch is already running.');
+    if (batch.status === 'Running') {
+      showToast('Batch is already running.', 'info');
+      return;
+    }
 
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -740,10 +841,18 @@ export const QCView: React.FC<QCViewProps> = ({
         ...j,
         runningBatches: (j.runningBatches || []).map((b) => {
           if (b.batchId !== batch.batchId) return b;
-          return { ...b, status: 'Running', endTime: undefined, holdReason: undefined };
+          return { ...b, status: 'Running' as const, endTime: undefined, holdReason: undefined };
         })
       };
     });
+
+    const nowIso = new Date().toISOString();
+    const updatedIncidents = (state.maintenanceIncidents || []).map((inc) =>
+      inc.machine === 'QC-Desk' && inc.status !== 'ACKNOWLEDGED'
+        ? { ...inc, status: 'ACKNOWLEDGED' as const, acknowledgedAt: nowIso }
+        : inc
+    );
+    const updatedAlerts = (state.machineReadyAlerts || []).filter((a) => a.machine !== 'QC-Desk');
 
     const newLog = {
       jobId: job.id,
@@ -762,38 +871,53 @@ export const QCView: React.FC<QCViewProps> = ({
     onSaveState({
       ...state,
       jobs: updatedJobs,
+      maintenanceIncidents: updatedIncidents,
+      machineReadyAlerts: updatedAlerts,
       logs: [...state.logs, newLog]
     });
 
-    alert(`▶️ Job [${job.id}] resumed to RUNNING on QC-Desk!`);
+    showToast(`Job ${job.id} resumed to RUNNING on QC-Desk.`, 'success');
   };
 
   const handleFinish = () => {
-    if (!activeBatchObj) return alert('Select batch to pass / finish!');
+    if (!activeBatchObj) {
+      showToast('Select batch to pass / finish!', 'error');
+      return;
+    }
     const cratesDone = parseInt(outputApprovedCrates, 10) || 0;
     const looseDone = parseInt(loosePiecesInput, 10) || 0;
     const scrap = parseFloat(scrapKg) || 0;
     const rejectedPcs = parseInt(rejectedPiecesInput, 10) || 0;
+
+    if (cratesDone <= 0 && looseDone <= 0 && rejectedPcs <= 0) {
+      showToast('Please enter Approved Crates, Loose Pieces, or Rejected Quantity before passing!', 'error');
+      return;
+    }
 
     const { job, batch } = activeBatchObj;
     const formCrateCapacity = batch.pcsPerCrate || job.pcsPerCrateForming || state.crateCapacityMaster?.[job.product]?.formingPcs || 7000;
     const inputCrates = batch.issuedQty || 0;
     const totalInputPieces = batch.inputPieces || (inputCrates * formCrateCapacity);
 
-    const pcsPerKg = DEFAULT_PCS_PER_KG_MAP[job.product] || 450;
     // Bilaterally integrated: Rejected Pieces and Scrap KG represent the SAME rejection.
     const totalDefectsAndScrapPcs = rejectedPcs;
 
+    const computedOutput =
+      cratesDone > 0 && looseDone > 0
+        ? (cratesDone - 1) * formCrateCapacity + looseDone
+        : cratesDone * formCrateCapacity + looseDone;
+
     // Strict Mass Balance Conservation: If we have accounted for the entire lot (same crates or nearly all pieces),
     // then Approved Pcs = Total Input Pcs - Rejects. Otherwise, compute proportionally.
-    const isEntireBatchInspected = (cratesDone === inputCrates) || 
-      (((looseDone > 0 ? (cratesDone - 1) * formCrateCapacity + looseDone : cratesDone * formCrateCapacity) + totalDefectsAndScrapPcs) >= (totalInputPieces - 100));
+    const isEntireBatchInspected =
+      (cratesDone > 0 && cratesDone === inputCrates) ||
+      (computedOutput + totalDefectsAndScrapPcs >= totalInputPieces - 100);
 
     let approvedPcs = 0;
     if (isEntireBatchInspected) {
       approvedPcs = Math.max(0, totalInputPieces - totalDefectsAndScrapPcs);
     } else {
-      approvedPcs = looseDone > 0 ? (cratesDone - 1) * formCrateCapacity + looseDone : cratesDone * formCrateCapacity;
+      approvedPcs = computedOutput;
     }
 
     const prevProducedPieces = batch.producedPieces || 0;
@@ -801,13 +925,13 @@ export const QCView: React.FC<QCViewProps> = ({
     const cumulativeOutputPieces = prevProducedPieces + approvedPcs;
     const cumulativeOutputCrates = prevProducedCrates + cratesDone;
 
-    if (cumulativeOutputCrates > inputCrates) {
-      alert(`⚠️ Validation Error: Total Passed Crates (${cumulativeOutputCrates} Crates) cannot exceed total Issued Crates (${inputCrates} Crates) for this QC Batch! Please correct the crate count.`);
+    if (cratesDone > inputCrates) {
+      showToast(`Validation Error: Approved Crates (${cratesDone}) cannot exceed currently remaining Issued Crates (${inputCrates}) for this QC Batch!`, 'error');
       return;
     }
 
-    if (cumulativeOutputPieces > totalInputPieces) {
-      alert(`⚠️ Validation Error: Total Passed Pieces (${cumulativeOutputPieces.toLocaleString()} Pcs) cannot exceed total Issued Pieces (${totalInputPieces.toLocaleString()} Pcs) for this QC Batch!`);
+    if (approvedPcs > totalInputPieces) {
+      showToast(`Validation Error: Passed Pieces (${approvedPcs.toLocaleString()} Pcs) cannot exceed current Issued Pieces (${totalInputPieces.toLocaleString()} Pcs)!`, 'error');
       return;
     }
 
@@ -833,9 +957,28 @@ export const QCView: React.FC<QCViewProps> = ({
       if (j.id !== job.id) return j;
       const nextAvailForQc = (j.availableForQcCrates || 0) + uninspectedCrates;
       const remainingFormed = nextAvailForQc + (j.availableFormingCrates || 0);
+      const hasOtherActiveUpstreamOrQc = (j.runningBatches || []).some(
+        (b) =>
+          b.batchId !== batch.batchId &&
+          (b.stage === 'Cutting' || b.stage === 'Forming' || b.stage === 'QC' || b.machine === 'QC-Desk') &&
+          (b.status === 'Running' || b.status === 'Held')
+      );
+      const isAllQcDoneForPacking =
+        remainingFormed === 0 &&
+        (j.availableCuttingCrates || 0) <= 0 &&
+        (j.availableRolls || 0) <= 0 &&
+        !hasOtherActiveUpstreamOrQc;
+
+      const nextStage =
+        j.stage === 'Dispatched'
+          ? 'Dispatched'
+          : isAllQcDoneForPacking
+            ? 'Packing'
+            : (j.stage === 'Packing' ? 'Packing' : 'QC');
+
       return {
         ...j,
-        stage: remainingFormed === 0 ? 'Packing' : j.stage,
+        stage: nextStage,
         availableForQcCrates: nextAvailForQc,
         availableQcCrates: (j.availableQcCrates || 0) + cratesDone,
         totalQcPieces: (j.totalQcPieces || 0) + approvedPcs,
@@ -845,14 +988,15 @@ export const QCView: React.FC<QCViewProps> = ({
           if (b.batchId !== batch.batchId) return b;
           return {
             ...b,
-            status: 'Completed',
+            status: 'Completed' as const,
             endTime: stopTime,
+            issuedQty: Math.max(0, inputCrates - uninspectedCrates),
             producedQty: (b.producedQty || 0) + cratesDone,
             pcsPerCrate: formCrateCapacity,
-            producedPieces: approvedPcs,
-            loosePieces: looseDone,
-            scrapKg: scrap,
-            rejectedPieces: rejectedPcs
+            producedPieces: (b.producedPieces || 0) + approvedPcs,
+            loosePieces: (b.loosePieces || 0) + looseDone,
+            scrapKg: (b.scrapKg || 0) + scrap,
+            rejectedPieces: (b.rejectedPieces || 0) + rejectedPcs
           };
         })
       };
@@ -889,7 +1033,7 @@ export const QCView: React.FC<QCViewProps> = ({
     setRejectedPiecesInput('0');
     setScrapKg('0');
     setSelectedActiveBatchId('');
-    alert(`✅ QC Inspection Finished! Approved ${cratesDone} Crates (= ${approvedPcs.toLocaleString()} Pieces) into Finished Stock.`);
+    showToast(`QC Inspection Finished! Approved ${cratesDone} Crates (${approvedPcs.toLocaleString()} Pieces) into Finished Stock.`, 'success');
   };
 
   const handleDirectQCVoucherSubmit = (e: React.FormEvent) => {
@@ -899,19 +1043,19 @@ export const QCView: React.FC<QCViewProps> = ({
     const scrap = parseFloat(directScrapKg) || 0;
 
     if (cratesDone <= 0 && looseDone <= 0) {
-      alert('⚠️ Please enter either Approved Crates or Loose Pieces!');
+      showToast('Please enter either Approved Crates or Loose Pieces!', 'error');
       return;
     }
 
     if (!inspectorName.trim()) {
-      alert('⚠️ Mandatory: QC Inspector Name is required!');
+      showToast('Mandatory: QC Inspector Name is required!', 'error');
       return;
     }
 
     let targetJobId = '';
     if (directJobType === 'existing') {
       if (!directSelectedJobId) {
-        alert('⚠️ Please select an existing Job ID!');
+        showToast('Please select an existing Job ID!', 'error');
         return;
       }
       targetJobId = directSelectedJobId;
@@ -994,7 +1138,7 @@ export const QCView: React.FC<QCViewProps> = ({
     setDirectCustomJobId('');
     setDirectRemarks('');
 
-    alert(`✅ Direct QC Approval Voucher Saved!\n\n• Job ID: ${targetJobId}\n• Product: ${prod}\n• Crates Added: +${cratesDone}\n• Pieces Added: +${totalQcPcs.toLocaleString()}\n\nThese are now immediately available on the Packing Desk!`);
+    showToast(`Direct QC Voucher Saved for Job ${targetJobId}: +${cratesDone} Crates (+${totalQcPcs.toLocaleString()} Pcs) ready for Packing!`, 'success');
   };
 
   const handleConfirmCancelRun = () => {
@@ -1004,7 +1148,7 @@ export const QCView: React.FC<QCViewProps> = ({
     if (cratesToReturn <= 0) {
       setIsCancelConfirmOpen(false);
       setSelectedActiveBatchId('');
-      alert('⚠️ This QC batch has no issued crates to return.');
+      showToast('This QC batch has no issued crates to return.', 'error');
       return;
     }
 
@@ -1045,8 +1189,18 @@ export const QCView: React.FC<QCViewProps> = ({
                   return slice;
                 }).reverse();
               }
-              if (restoredFromBatch > 0) {
-                return { ...b, consumedQty: Math.max(0, (b.consumedQty || 0) - restoredFromBatch), slices: updatedSlices };
+              let restoredFromBatchLevel = 0;
+              if (remCancelReturn > 0) {
+                const totalSlicesConsumed = updatedSlices.reduce((sum, s) => sum + (s.consumedQty || 0), 0);
+                const untrackedConsumed = Math.max(0, (b.consumedQty || 0) - totalSlicesConsumed);
+                if (untrackedConsumed > 0) {
+                  const restore = Math.min(untrackedConsumed, remCancelReturn);
+                  remCancelReturn -= restore;
+                  restoredFromBatchLevel += restore;
+                }
+              }
+              if (restoredFromBatch > 0 || restoredFromBatchLevel > 0) {
+                return { ...b, consumedQty: Math.max(0, (b.consumedQty || 0) - restoredFromBatch - restoredFromBatchLevel), slices: updatedSlices };
               }
             } else {
               if (!targetSourceLotId || b.batchId === targetSourceLotId || remCancelReturn > 0) {
@@ -1092,11 +1246,32 @@ export const QCView: React.FC<QCViewProps> = ({
 
     setIsCancelConfirmOpen(false);
     setSelectedActiveBatchId('');
-    alert(`✅ QC Inspection Cancelled! Returned ${cratesToReturn} Formed Crates back to Stock.`);
+    showToast(`QC Inspection Cancelled! Returned ${cratesToReturn} Formed Crates back to Stock.`, 'info');
   };
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 shadow-xs mb-6 max-w-5xl mx-auto space-y-6">
+      {toastBanner && (
+        <div
+          className={`sticky top-2 z-40 px-4 py-3 rounded-xl border shadow-md flex items-center justify-between gap-3 text-xs font-extrabold ${
+            toastBanner.type === 'error'
+              ? 'bg-rose-50 border-rose-300 text-rose-800'
+              : toastBanner.type === 'success'
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                : 'bg-blue-50 border-blue-300 text-blue-800'
+          }`}
+        >
+          <span>{toastBanner.message}</span>
+          <button
+            type="button"
+            onClick={() => setToastBanner(null)}
+            className="p-1 rounded hover:bg-black/5 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex items-center justify-between border-b border-slate-100 pb-3 flex-wrap gap-2">
         <button
@@ -1694,8 +1869,8 @@ export const QCView: React.FC<QCViewProps> = ({
                     required
                   />
                   <datalist id="qcWorkerList">
-                    {qcWorkers.map((w) => (
-                      <option key={w} value={w} />
+                    {qcWorkers.map((w, idx) => (
+                      <option key={`${w}-${idx}`} value={w} />
                     ))}
                   </datalist>
                 </div>
@@ -1718,7 +1893,11 @@ export const QCView: React.FC<QCViewProps> = ({
                   </label>
                   <select
                     value={filterProduct}
-                    onChange={(e) => setFilterProduct(e.target.value)}
+                    onChange={(e) => {
+                      setFilterProduct(e.target.value);
+                      setSelectedPendingJobId('');
+                      setSelectedFormingBatchId('');
+                    }}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 outline-none"
                   >
                     <option value="">-- ALL PRODUCTS --</option>
@@ -1932,7 +2111,7 @@ export const QCView: React.FC<QCViewProps> = ({
                       setTopupQtyInput('1');
                       setIsTopupModalOpen(true);
                     } else {
-                      alert('No active running QC batch to top-up.');
+                      showToast('No active running QC batch to top-up.', 'error');
                     }
                   }}
                   disabled={!activeBatchObj}
@@ -2152,8 +2331,9 @@ export const QCView: React.FC<QCViewProps> = ({
           const activeQcBatch = qcBatches.find((b) => b.status === 'Running' || b.status === 'Held');
           const qcAllocatedCrates = qcBatches.reduce((sum, b) => sum + (b.issuedQty || 0), 0);
           const approvedCrates = qcBatches.reduce((sum, b) => sum + (b.producedQty || 0), 0);
-          const approvedPieces = approvedCrates * formPcsStd;
-          const totalScrapKg = qcBatches.reduce((sum, b) => sum + (b.scrapPcs || 0), 0);
+          const batchApprovedPcs = qcBatches.reduce((sum, b) => sum + (b.producedPieces || 0), 0);
+          const approvedPieces = j.totalQcPieces || batchApprovedPcs || Math.round(approvedCrates * formPcsStd);
+          const totalScrapKg = qcBatches.reduce((sum, b) => sum + (b.scrapKg || 0), 0);
 
           const latestLog = (state.logs || []).filter((l) => l.jobId === j.id).slice(-1)[0];
           const entryDate = latestLog?.rawDate || (j.createdAt ? j.createdAt.split('T')[0] : new Date().toISOString().split('T')[0]);
@@ -2161,13 +2341,24 @@ export const QCView: React.FC<QCViewProps> = ({
           const paperBrand = j.paperBrand || 'ITC';
           const remark = j.customRemark || 'Standard';
           const stock = approvedCrates;
+          const pendingQcCrates = (j.availableFormingCrates || 0) + (j.availableForQcCrates || 0);
+
+          const isPastQcStage = j.stage === 'Packing' || j.stage === 'Dispatched';
+          const isActiveInQc =
+            Boolean(activeQcBatch) ||
+            pendingQcCrates > 0 ||
+            (!isPastQcStage && j.stage === 'QC');
+          const isCompletedInQc =
+            !activeQcBatch &&
+            pendingQcCrates <= 0 &&
+            (isPastQcStage || qcBatches.some((b) => b.status === 'Completed') || (j.availableQcCrates || 0) > 0);
 
           // Status representation
           let statusText = j.stage || '';
           if (activeQcBatch) {
             statusText = `In Inspection (${activeQcBatch.worker})`;
-          } else if ((j.availableFormingCrates || 0) > 0) {
-            statusText = `Pending QC (${j.availableFormingCrates} Crates)`;
+          } else if (pendingQcCrates > 0) {
+            statusText = `Pending QC (${pendingQcCrates} Crates)`;
           }
 
           return {
@@ -2189,11 +2380,23 @@ export const QCView: React.FC<QCViewProps> = ({
             statusText,
             activeQcBatch,
             qcBatches,
+            isActiveInQc,
+            isCompletedInQc
           };
         });
 
-        // 1. Global Filter
+        const activeCount = processedJobs.filter((item) => item.isActiveInQc).length;
+        const completedCount = processedJobs.filter((item) => item.isCompletedInQc).length;
+
+        // 0. Stage Queue Tab Filter
         let filtered = processedJobs;
+        if (tableTab === 'ACTIVE') {
+          filtered = filtered.filter((item) => item.isActiveInQc);
+        } else if (tableTab === 'COMPLETED') {
+          filtered = filtered.filter((item) => item.isCompletedInQc);
+        }
+
+        // 1. Global Filter
         if (tableSearch.trim()) {
           const q = tableSearch.toLowerCase();
           filtered = filtered.filter((item) => {
@@ -2295,6 +2498,41 @@ export const QCView: React.FC<QCViewProps> = ({
                 <p className="text-xs text-slate-500 m-0">
                   Reel number, GSM used in each Job ID and onward traceability status
                 </p>
+                <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => setTableTab('ACTIVE')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      tableTab === 'ACTIVE'
+                        ? 'bg-teal-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    ⚡ Active / Pending QC ({activeCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTableTab('COMPLETED')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      tableTab === 'COMPLETED'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    ✅ Completed / Edit ({completedCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTableTab('ALL')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      tableTab === 'ALL'
+                        ? 'bg-slate-800 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    All ({processedJobs.length})
+                  </button>
+                </div>
               </div>
               <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
                 <button
@@ -2536,7 +2774,7 @@ export const QCView: React.FC<QCViewProps> = ({
                         <td className="p-2.5 text-right font-mono text-xs">
                           <div className="flex flex-col items-end">
                             <span className="text-slate-700 font-bold">
-                              In: {item.qcAllocatedCrates > 0 ? `${item.qcAllocatedCrates} Crates` : `${j.availableFormingCrates || 0} Crates`}
+                              In: {item.qcAllocatedCrates > 0 ? `${item.qcAllocatedCrates} Crates` : `${(j.availableFormingCrates || 0) + (j.availableForQcCrates || 0)} Crates`}
                             </span>
                             <span className="text-blue-700 font-medium">
                               Out: {item.stock} Crates
@@ -2564,21 +2802,43 @@ export const QCView: React.FC<QCViewProps> = ({
                           )}
                         </td>
                         <td className="p-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setGenealogyModalJob(j);
-                            }}
-                            className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-[11px] transition shadow-xs inline-flex items-center gap-1 cursor-pointer"
-                            title="See where this reel/lot reached in Traceability"
-                          >
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>Trace Lot</span>
-                          </button>
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setGenealogyModalJob(j);
+                              }}
+                              className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-[11px] transition shadow-xs inline-flex items-center gap-1 cursor-pointer"
+                              title="See where this reel/lot reached in Traceability"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span>Trace Lot</span>
+                            </button>
+                            {item.isCompletedInQc && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditQcJob(j)}
+                                className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg font-bold text-[11px] transition inline-flex items-center gap-1 cursor-pointer"
+                                title="Edit Completed QC Entry"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
                   })}
+                  {filtered.length === 0 && (
+                    <tr>
+                      <td colSpan={11} className="p-8 text-center text-slate-400 font-bold text-xs">
+                        {tableTab === 'ACTIVE'
+                          ? 'No active jobs pending QC inspection right now. Completed jobs are under the "✅ Completed / Edit" tab.'
+                          : 'No jobs match the selected tab or search filter.'}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -2957,6 +3217,95 @@ export const QCView: React.FC<QCViewProps> = ({
         job={genealogyModalJob}
         state={state}
       />
+
+      {/* Edit Completed QC Entry Modal */}
+      {editingCompletedJob && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditedQcJob}
+            className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200 animate-in fade-in duration-150"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Pencil className="w-5 h-5 text-amber-600" />
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 m-0">Edit Completed QC Entry</h3>
+                  <p className="text-[11px] text-slate-500 m-0">
+                    Job #{editingCompletedJob.id} ({editingCompletedJob.product})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingCompletedJob(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Avail. QC Crates (Packing Queue)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  value={editAvailQcCrates}
+                  onChange={(e) => setEditAvailQcCrates(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Total Approved Pieces</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editTotalQcPieces}
+                  onChange={(e) => setEditTotalQcPieces(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block font-bold text-slate-700 mb-1">Approved Loose Pieces</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editQcLoosePcs}
+                  onChange={(e) => setEditQcLoosePcs(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block font-bold text-slate-700 mb-1">Remark / Lot Note</label>
+                <input
+                  type="text"
+                  value={editQcRemark}
+                  onChange={(e) => setEditQcRemark(e.target.value)}
+                  placeholder="Optional correction note..."
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setEditingCompletedJob(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-extrabold shadow-xs cursor-pointer flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" /> Save Changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

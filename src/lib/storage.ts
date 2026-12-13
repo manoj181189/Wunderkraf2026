@@ -227,10 +227,12 @@ export async function flushOfflineSyncQueue(): Promise<{ success: boolean; merge
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Accept': 'application/json'
+        'Accept': 'application/json',
+        'x-device-id': LOCAL_DEVICE_ID
       },
       body: JSON.stringify({
         state: consolidatedState,
+        deviceId: LOCAL_DEVICE_ID,
         queuedCount: queuedEntries.length,
         clientTimestamp: Date.now()
       }),
@@ -331,23 +333,21 @@ export function reconcileJobStageTransitions(state: FactoryState): FactoryState 
   const updatedJobs = state.jobs.map((job) => {
     const linkedPlan = job.planId ? plans.find(p => p.id === job.planId) : null;
     const targetLayers = linkedPlan?.targetLayers || job.targetLayers || 8;
-    const completedReelsCount = job.reelsList?.length || 0;
-    const hasBatches = (job.runningBatches || []).length > 0;
-    const allBatchesCompleted = hasBatches && (job.runningBatches || []).every(b => b.status === 'Completed');
-    
-    // Check if 8 or 9 layers slitting is 100% completed
-    const isSlitting100PercentDone = 
+    const completedReelsCount = (job.reelsList || []).filter(r => (r.rolls || 0) > 0).length;
+
+    // Only treat slitting as 100% done when ALL planned layers have produced rolls, OR stage/status explicitly marked Slitting Completed / READY_FOR_CUTTING
+    const isSlitting100PercentDone =
       (completedReelsCount >= targetLayers && targetLayers > 0) ||
-      (job.stage === 'Slitting Completed') ||
-      (allBatchesCompleted && (job.outputWeightKg || 0) > 0);
+      job.stage === 'Slitting Completed' ||
+      job.status === 'READY_FOR_CUTTING';
 
     if (isSlitting100PercentDone) {
-      const isPastSlitting = job.stage === 'Cutting' || job.stage === 'Forming' || job.stage === 'QC' || job.stage === 'Packing' || job.stage === 'Dispatched';
+      const isPastSlitting = job.stage === 'Cutting' || job.stage === 'Cutting Completed' || job.stage === 'Forming' || job.stage === 'QC' || job.stage === 'Packing' || job.stage === 'Ready for Dispatch' || job.stage === 'Dispatched' || job.stage === 'Completed';
       const isCuttingOrDone = job.status === 'READY_FOR_CUTTING' || job.status === 'CUTTING_IN_PROGRESS' || job.status === 'CUTTING_COMPLETED' || job.status === 'Completed';
-      
-      const effectiveRolls = (job.availableRolls !== undefined && job.availableRolls > 0) 
-        ? job.availableRolls 
-        : Math.max(completedReelsCount, targetLayers);
+
+      const effectiveRolls = (job.availableRolls !== undefined && job.availableRolls > 0)
+        ? job.availableRolls
+        : (job.availableRolls === 0 && isCuttingOrDone ? 0 : Math.max(completedReelsCount, targetLayers));
 
       if (!isPastSlitting && !isCuttingOrDone) {
         hasChanges = true;
@@ -370,18 +370,24 @@ export function reconcileJobStageTransitions(state: FactoryState): FactoryState 
   });
 
   const updatedPlans = plans.map((plan) => {
-    if (plan.status === 'Completed' || plan.status === 'Cancelled') return plan;
+    if (plan.status === 'Completed' || plan.status === 'Cancelled' || plan.reopenedManually) return plan;
     const linkedJob = updatedJobs.find(j => j.planId === plan.id || j.id === plan.jobId);
     if (!linkedJob) return plan;
 
     const targetLayers = plan.targetLayers || linkedJob.targetLayers || 8;
-    const completedReelsCount = linkedJob.reelsList?.length || 0;
-    const isDone = 
+    const completedReelsCount = (linkedJob.reelsList || []).filter(r => (r.rolls || 0) > 0).length;
+    const isDone =
       (completedReelsCount >= targetLayers && targetLayers > 0) ||
       linkedJob.stage === 'Slitting Completed' ||
       linkedJob.stage === 'Cutting' ||
+      linkedJob.stage === 'Cutting Completed' ||
+      linkedJob.stage === 'Forming' ||
+      linkedJob.stage === 'QC' ||
+      linkedJob.stage === 'Packing' ||
+      linkedJob.stage === 'Dispatched' ||
       linkedJob.status === 'READY_FOR_CUTTING' ||
       linkedJob.status === 'CUTTING_IN_PROGRESS' ||
+      linkedJob.status === 'CUTTING_COMPLETED' ||
       linkedJob.status === 'Completed';
 
     if (isDone) {
@@ -450,58 +456,55 @@ export async function persistFactoryState(
     }
   }
 
-  // 3. Immediately push to Central Sync Bridge endpoint for instant live multi-device broadcast
-  let serverMergedState: FactoryState | null = null;
-  try {
-    const endpoint = getCentralSyncEndpoint();
-    const pushRes = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      },
-      body: JSON.stringify({
-        state: stateToSave,
-        clientTimestamp: Date.now()
-      })
-    });
+  // 3. Fast non-blocking push to Central Sync Bridge endpoint (UI returns immediately with 0ms lag)
+  (async () => {
+    try {
+      const endpoint = getCentralSyncEndpoint();
+      const pushRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'x-device-id': LOCAL_DEVICE_ID
+        },
+        body: JSON.stringify({
+          state: stateToSave,
+          deviceId: LOCAL_DEVICE_ID,
+          clientTimestamp: Date.now()
+        })
+      });
 
-    if (pushRes.ok) {
-      const result = await pushRes.json();
-      if (result && result.success && result.state) {
-        serverMergedState = result.state;
-        await saveToIndexedDB(result.state).catch(() => {});
-        try {
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(result.state));
-        } catch (e) {}
+      if (pushRes.ok) {
+        const result = await pushRes.json();
+        if (result && result.success && result.state) {
+          await saveToIndexedDB(result.state).catch(() => {});
+        }
+      } else {
+        await enqueueOfflineSync(stateToSave);
       }
-    } else {
+    } catch (syncErr) {
+      console.warn('[Sync Bridge] Direct HTTP push deferred to offline queue:', syncErr);
       await enqueueOfflineSync(stateToSave);
     }
-  } catch (syncErr) {
-    console.warn('[Sync Bridge] Direct HTTP push deferred to offline queue:', syncErr);
-    await enqueueOfflineSync(stateToSave);
-  }
+    // Flush any pending queue items
+    flushOfflineSyncQueue().catch(() => {});
+  })();
 
-  // 4. Notify all local tabs on same browser
-  const broadcastPayload = serverMergedState || stateToSave;
-  syncBus?.postMessage({ type: 'STATE_CHANGED', state: broadcastPayload });
+  // 4. Notify all local tabs on same browser immediately
+  syncBus?.postMessage({ type: 'STATE_CHANGED', state: stateToSave });
 
   // 5. Real-time Multi-Device Cloud Sync (Firestore: Works on GitHub Pages worldwide if configured)
   if (isFirebaseConfigured() && getCloudSyncMode() === 'auto') {
-    syncStateToCloud(broadcastPayload, false).catch((err) => {
+    syncStateToCloud(stateToSave, false).catch((err) => {
       console.warn('[FirebaseSync] Background cloud sync deferred:', err);
     });
   }
-
-  // 6. Trigger non-blocking central sync queue flush for any historical offline backlog
-  flushOfflineSyncQueue().catch(() => {});
 
   return {
     success: savedToIndexedDB || savedToLocalStorage,
     savedToIndexedDB,
     savedToLocalStorage,
-    mergedState: broadcastPayload
+    mergedState: stateToSave
   };
 }
 
@@ -742,6 +745,10 @@ export function subscribeToSyncEvents(onUpdate: (newState: FactoryState) => void
         try {
           const parsed = JSON.parse(e.data);
           if (parsed && parsed.state && Array.isArray(parsed.state.jobs)) {
+            // Anti-echo filter: if this update originated from this device, skip it (already persisted locally)
+            if (parsed.originDeviceId && parsed.originDeviceId === LOCAL_DEVICE_ID) {
+              return;
+            }
             if (parsed.revision) lastObservedRevision = parsed.revision;
             if (parsed.timestamp) lastObservedTimestamp = parsed.timestamp;
             applyRemoteState(parsed.state);
@@ -762,7 +769,7 @@ export function subscribeToSyncEvents(onUpdate: (newState: FactoryState) => void
         eventSource?.close();
         eventSource = null;
         if (!isCleanedUp) {
-          setTimeout(connectSSE, 3000);
+          setTimeout(connectSSE, 4000);
         }
       };
     } catch (err) {
@@ -771,9 +778,13 @@ export function subscribeToSyncEvents(onUpdate: (newState: FactoryState) => void
   };
   connectSSE();
 
-  // 4. Background Fallback Poller (Checks every 3 seconds for revisions or timestamp advances)
+  // 4. Background Fallback Poller (Only polls if SSE live stream is disconnected)
   const pollTimer = setInterval(async () => {
     if (isCleanedUp) return;
+    // When SSE is connected and healthy, real-time push is active; do not spam network with polling
+    if (eventSource && eventSource.readyState === EventSource.OPEN) {
+      return;
+    }
     try {
       const endpoint = getCentralSyncEndpoint();
       const statusUrl = endpoint.replace(/\/api\/sync\/state.*$/, '/api/sync/status');
@@ -795,7 +806,7 @@ export function subscribeToSyncEvents(onUpdate: (newState: FactoryState) => void
         }
       }
     } catch {}
-  }, 3000);
+  }, 10000);
 
   // 5. Browser Tab Focus & Network Online Trigger: Instantly pulls newest data when operator looks at screen
   const onFocusOrOnline = async () => {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { FactoryState, CurrentView, ProductType } from './types';
 import { INITIAL_STATE, LOCAL_STORAGE_KEY, DEFAULT_USERS, DEFAULT_FLOOR_WORKERS } from './lib/constants';
@@ -205,7 +205,18 @@ export const App: React.FC = () => {
   const [preSelectedPlanId, setPreSelectedPlanId] = useState<string | undefined>(undefined);
   const [isHandoverHistoryOpen, setIsHandoverHistoryOpen] = useState(false);
   const [isRefreshingState, setIsRefreshingState] = useState(false);
+  const [isSyncConfirmOpen, setIsSyncConfirmOpen] = useState(false);
   const [refreshToast, setRefreshToast] = useState<string | null>(null);
+  const [globalBanner, setGlobalBanner] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const showGlobalBanner = (type: 'error' | 'info', text: string) => {
+    setGlobalBanner({ type, text });
+    setTimeout(() => {
+      setGlobalBanner((prev) => (prev?.text === text ? null : prev));
+    }, 5500);
+  };
 
   // Material Requisition Modal state
   const [isRequisitionModalOpen, setIsRequisitionModalOpen] = useState(false);
@@ -354,13 +365,14 @@ export const App: React.FC = () => {
 
   // Persistence effect: Writes to high-capacity IndexedDB and mirrors safely with auto-pruning to localStorage
   const handleSaveState = async (nextState: FactoryState) => {
+    const prevState = stateRef.current;
     let stampedState = nextState;
     const nowIso = new Date().toISOString();
 
     // 1. Stamp modified jobs
-    if (state?.jobs && nextState?.jobs) {
+    if (prevState?.jobs && nextState?.jobs) {
       const stampedJobs = nextState.jobs.map(nj => {
-        const ej = state.jobs.find(j => j.id === nj.id);
+        const ej = prevState.jobs.find(j => j.id === nj.id);
         if (!ej) return { ...nj, updatedAt: nowIso };
         const njCompare = { ...nj, updatedAt: undefined };
         const ejCompare = { ...ej, updatedAt: undefined };
@@ -373,9 +385,9 @@ export const App: React.FC = () => {
     }
 
     // 2. Stamp modified productionPlans
-    if (state?.productionPlans && nextState?.productionPlans) {
+    if (prevState?.productionPlans && nextState?.productionPlans) {
       const stampedPlans = nextState.productionPlans.map(np => {
-        const ep = state.productionPlans.find(p => p.id === np.id);
+        const ep = prevState.productionPlans.find(p => p.id === np.id);
         if (!ep) return { ...np, updatedAt: nowIso };
         const npCompare = { ...np, updatedAt: undefined };
         const epCompare = { ...ep, updatedAt: undefined };
@@ -388,9 +400,9 @@ export const App: React.FC = () => {
     }
 
     // 3. Stamp modified packJobs
-    if (state?.packJobs && nextState?.packJobs) {
+    if (prevState?.packJobs && nextState?.packJobs) {
       const stampedPackJobs = nextState.packJobs.map(npj => {
-        const epj = state.packJobs.find(pj => pj.id === npj.id);
+        const epj = prevState.packJobs.find(pj => pj.id === npj.id);
         if (!epj) return { ...npj, updatedAt: nowIso };
         const npjCompare = { ...npj, updatedAt: undefined };
         const epjCompare = { ...epj, updatedAt: undefined };
@@ -423,22 +435,30 @@ export const App: React.FC = () => {
       console.warn('[History] Failed to push snapshot:', e);
     }
 
+    stateRef.current = stampedState;
     setState(stampedState);
-    const result = await persistFactoryState(stampedState, state);
+    const result = await persistFactoryState(stampedState, prevState);
     if (result.mergedState) {
+      stateRef.current = result.mergedState;
       setState(result.mergedState);
     }
   };
 
   // Re-hydrate and synchronize state across all devices via Central Sync Bridge & IndexedDB
-  const handleRefreshState = async () => {
-    if (!confirm("⚠️ WARNING: This will sync with the Central Sync Bridge. If the server is empty, it may overwrite local data. Are you sure?")) return;
+  const handleRefreshState = () => {
+    setIsSyncConfirmOpen(true);
+  };
+
+  const confirmRefreshState = async () => {
+    setIsSyncConfirmOpen(false);
+    setIsRefreshingState(true);
     try {
-      const syncResult = await forceSyncWithCentral(state);
+      const syncResult = await forceSyncWithCentral(stateRef.current);
       if (syncResult && syncResult.syncedState) {
         if (syncResult.syncedState.users?.admin && !syncResult.syncedState.users.admin.perms?.includes('*')) {
           syncResult.syncedState.users.admin.perms = ['*'];
         }
+        stateRef.current = syncResult.syncedState;
         setState(syncResult.syncedState);
         setRefreshToast(syncResult.message);
         setTimeout(() => setRefreshToast(null), 3500);
@@ -448,8 +468,10 @@ export const App: React.FC = () => {
       // Fallback local hydration
       const localState = await initializeFactoryState();
       if (localState) {
+        stateRef.current = localState;
         setState(localState);
       }
+      showGlobalBanner('error', 'Central Bridge sync unreachable; reloaded local IndexedDB state.');
     } finally {
       setTimeout(() => {
         setIsRefreshingState(false);
@@ -554,8 +576,9 @@ export const App: React.FC = () => {
       );
 
       if (!hasDirectPerm) {
-        alert(
-          `⛔ Access Restricted: Operator [${currentUser.username}] is not assigned the "${reqPerm}" desk permission.\n\nPlease contact Admin to grant rights in Admin Settings.`
+        showGlobalBanner(
+          'error',
+          `⛔ Access Restricted: Operator [${currentUser.username}] does not have "${reqPerm}" desk permission. Contact Admin in Settings.`
         );
         return;
       }
@@ -623,13 +646,28 @@ export const App: React.FC = () => {
         onOpenHandoverHistory={currentUser ? () => setIsHandoverHistoryOpen(true) : undefined}
       />
 
+      {/* Global Error/Info Toast Banner */}
+      {globalBanner && (
+        <div className={`${globalBanner.type === 'error' ? 'bg-rose-600' : 'bg-blue-700'} text-white px-4 py-2.5 text-xs font-bold flex items-center justify-between shadow-md z-40`}>
+          <span>{globalBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setGlobalBanner(null)}
+            className="text-white/80 hover:text-white text-xs underline font-normal cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Global Refresh Notification Toast */}
       {refreshToast && (
         <div className="bg-emerald-600 text-white px-4 py-2 text-xs font-bold flex items-center justify-between shadow-md transition animate-fadeIn">
           <span>✓ {refreshToast}</span>
           <button
+            type="button"
             onClick={() => setRefreshToast(null)}
-            className="text-white/80 hover:text-white text-xs underline font-normal"
+            className="text-white/80 hover:text-white text-xs underline font-normal cursor-pointer"
           >
             Dismiss
           </button>
@@ -670,14 +708,14 @@ export const App: React.FC = () => {
                       webhookUrl
                     );
                   });
-                  alert(`📢 Shift changeover dispatch initiated for ${handoverContacts.length} subscribed contacts in the matrix: ${handoverContacts.map(c => c.contactName).join(', ')}`);
+                  showGlobalBanner('info', `📢 Shift changeover dispatch initiated for ${handoverContacts.length} subscribed contacts: ${handoverContacts.map(c => c.contactName).join(', ')}`);
                 } else {
                   triggerWhatsAppShiftNotification(
                     state.whatsappConfig?.phone || '',
                     shiftChangeoverAlert.text,
                     webhookUrl
                   );
-                  alert('📢 Shift changeover dispatch sent to primary configured contact number.');
+                  showGlobalBanner('info', '📢 Shift changeover dispatch sent to primary configured contact number.');
                 }
               }}
               className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-3.5 py-1.5 rounded-lg shadow-sm transition flex items-center gap-1.5 cursor-pointer"
@@ -1182,6 +1220,34 @@ export const App: React.FC = () => {
             state={state}
             onSaveState={handleSaveState}
           />
+
+          {/* Central Sync Confirmation Modal */}
+          {isSyncConfirmOpen && (
+            <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
+                <h3 className="text-base font-extrabold text-slate-900 mb-2">⚠️ Sync with Central Bridge?</h3>
+                <p className="text-xs text-slate-600 mb-5 leading-relaxed">
+                  This will synchronize factory state with the Central Sync Bridge. If the server has newer changes, local unsynced changes may be updated. Continue?
+                </p>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsSyncConfirmOpen(false)}
+                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmRefreshState}
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-extrabold cursor-pointer"
+                  >
+                    Yes, Sync Now
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>

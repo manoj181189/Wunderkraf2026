@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowLeft, Scissors, Play, Pause, Square, Zap, Undo2, XCircle, Check, Layers, AlertCircle, Box, Wrench, Search, Shield, ShieldCheck, CheckCircle2, AlertTriangle, RotateCcw, Calendar, Clock, Droplets, Users, UserCheck, Recycle, ChevronDown, ChevronUp, Lock, Pencil, Plus, Filter, ArrowUp, ArrowDown, ArrowUpDown, FileSpreadsheet } from 'lucide-react';
+import { ArrowLeft, Scissors, Play, Pause, Square, Zap, Undo2, XCircle, Check, X, Layers, AlertCircle, Box, Wrench, Search, Shield, ShieldCheck, CheckCircle2, AlertTriangle, RotateCcw, Calendar, Clock, Droplets, Users, UserCheck, Recycle, ChevronDown, ChevronUp, Lock, Pencil, Plus, Filter, ArrowUp, ArrowDown, ArrowUpDown, FileSpreadsheet } from 'lucide-react';
 import { FactoryState, WipLot, Job, ProductType, RunningBatch, OperatorRunSlice, LogEntry, GlueUsageEntry, AuditLog, ShiftHandoverRecord } from '../../types';
 import { logAuditTrail } from '../../lib/audit';
 import { PRODUCTS, DEPT_WORKERS, MACHINES } from '../../lib/constants';
@@ -43,10 +43,10 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
 }) => {
   const { jobs, shiftConfig } = state;
   const cutFloorWorkers = (state.floorWorkers || []).filter(w => w.department === 'Cutting');
-  const cutOperators = cutFloorWorkers.filter(w => w.role === 'OPERATOR').map(w => w.name);
+  const cutOperators = Array.from(new Set(cutFloorWorkers.filter(w => w.role === 'OPERATOR').map(w => w.name)));
   const cutWorkers = cutOperators.length > 0
     ? cutOperators
-    : (state.deptWorkers?.['Cutting'] || DEPT_WORKERS['Cutting'] || ['Operator']);
+    : Array.from(new Set(state.deptWorkers?.['Cutting'] || DEPT_WORKERS['Cutting'] || ['Operator']));
 
   const currentSupervisor = currentUser?.username || 'cut_supervisor';
 
@@ -74,6 +74,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
   const [showManualTimeOverride, setShowManualTimeOverride] = useState(false);
   const [showManualStopTimeOverride, setShowManualStopTimeOverride] = useState(false);
 
+  const [tableTab, setTableTab] = useState<'ACTIVE' | 'COMPLETED' | 'ALL'>('ACTIVE');
   const [tableSearch, setTableSearch] = useState('');
   const [sortColumn, setSortColumn] = useState<string>('id');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
@@ -109,6 +110,17 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
   const [unissueQtyInput, setUnissueQtyInput] = useState('');
 
   const [isCancelConfirmOpen, setIsCancelConfirmOpen] = useState(false);
+
+  const [overridePasswordInput, setOverridePasswordInput] = useState('');
+  const [overrideError, setOverrideError] = useState<string | null>(null);
+  const [toastBanner, setToastBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const showToast = (type: 'success' | 'error', text: string) => {
+    setToastBanner({ type, text });
+    setTimeout(() => {
+      setToastBanner((prev) => (prev?.text === text ? null : prev));
+    }, 6000);
+  };
 
   const renderWindingSequence = (job: Job) => {
     const plannedLayers = getJobPlannedLayers(job, null);
@@ -285,14 +297,87 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
   const [selectedSurplusOption, setSelectedSurplusOption] = useState<'current_customer' | 'next_customer' | 'buffer'>('current_customer');
   const [targetNextJobId, setTargetNextJobId] = useState<string>('');
 
+  // Edit Completed Cutting Entry Modal State
+  const [editingCompletedJob, setEditingCompletedJob] = useState<Job | null>(null);
+  const [editAvailCutCrates, setEditAvailCutCrates] = useState('');
+  const [editTotalCutPieces, setEditTotalCutPieces] = useState('');
+  const [editCutScrapKg, setEditCutScrapKg] = useState('');
+  const [editCutRejectedPcs, setEditCutRejectedPcs] = useState('');
+  const [editGlueUsageKg, setEditGlueUsageKg] = useState('');
+  const [editCutRemark, setEditCutRemark] = useState('');
+
+  const handleOpenEditCuttingJob = (job: Job) => {
+    setEditingCompletedJob(job);
+    setEditAvailCutCrates(String(job.availableCuttingCrates ?? 0));
+    setEditTotalCutPieces(String(job.totalCutPieces ?? 0));
+    setEditCutScrapKg(String(job.cuttingMaterialScrapKg ?? job.cuttingScrapKg ?? 0));
+    setEditCutRejectedPcs(String(job.cuttingRejectedPcs ?? job.cuttingScrapPcs ?? 0));
+    setEditGlueUsageKg(String(job.glueUsageKg ?? 0));
+    setEditCutRemark(job.customRemark || '');
+  };
+
+  const handleSaveEditedCuttingJob = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCompletedJob) return;
+
+    const newCrates = Math.max(0, parseFloat(editAvailCutCrates) || 0);
+    const newCutPieces = Math.max(0, parseInt(editTotalCutPieces, 10) || 0);
+    const newScrapKg = Math.max(0, parseFloat(editCutScrapKg) || 0);
+    const newRejectedPcs = Math.max(0, parseInt(editCutRejectedPcs, 10) || 0);
+    const newGlueKg = Math.max(0, parseFloat(editGlueUsageKg) || 0);
+    const newRemark = editCutRemark.trim();
+
+    const updatedJobs = jobs.map((j) => {
+      if (j.id !== editingCompletedJob.id) return j;
+      return {
+        ...j,
+        availableCuttingCrates: newCrates,
+        totalCutPieces: newCutPieces,
+        cuttingScrapKg: newScrapKg,
+        cuttingMaterialScrapKg: newScrapKg,
+        cuttingRejectedPcs: newRejectedPcs,
+        cuttingScrapPcs: newRejectedPcs,
+        glueUsageKg: newGlueKg,
+        customRemark: newRemark || j.customRemark
+      };
+    });
+
+    const now = new Date();
+    const auditLog: LogEntry = {
+      jobId: editingCompletedJob.id,
+      product: editingCompletedJob.product,
+      stage: 'Cutting',
+      machine: 'CUT-EDIT',
+      shift,
+      action: `✏️ Completed Cutting Entry Edited: Avail Crates=${newCrates}, Cut Blanks=${newCutPieces.toLocaleString()}, Scrap=${newScrapKg} KG, Rejected=${newRejectedPcs} Pcs, Glue=${newGlueKg} KG | By ${currentSupervisor}`,
+      worker: currentSupervisor,
+      user: currentSupervisor,
+      rawDate: now.toISOString().split('T')[0],
+      timestamp: now.toLocaleString()
+    };
+
+    onSaveState({
+      ...state,
+      jobs: updatedJobs,
+      logs: [...(state.logs || []), auditLog]
+    });
+
+    setEditingCompletedJob(null);
+    showToast('success', `✅ Cutting Entry Updated for Job [${editingCompletedJob.id}]!`);
+  };
+
   // Pending queue of slit rolls ready for Cutting
   let pendingSlitJobs = jobs.filter((j) => {
-    // Exclude jobs that have already moved past Cutting (e.g., in Forming, QC, Packing, or Dispatched)
-    if (j.stage === 'Forming' || j.stage === 'QC' || j.stage === 'Packing' || j.stage === 'Dispatched') {
-      return false;
-    }
-    // If cutting is already completely finished for this job
-    if (j.status === 'CUTTING_COMPLETED') {
+    // Exclude jobs that are already completed at Cutting or moved downstream
+    if (
+      j.stage === 'Cutting Completed' ||
+      j.stage === 'Forming' ||
+      j.stage === 'QC' ||
+      j.stage === 'Packing' ||
+      j.stage === 'Dispatched' ||
+      j.status === 'CUTTING_COMPLETED' ||
+      j.status === 'Completed'
+    ) {
       return false;
     }
 
@@ -300,38 +385,48 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
     const targetJobForSlit = parentJob || j;
 
     const plannedLayers = targetJobForSlit.targetLayers || 8;
-    const completedReelsCount = targetJobForSlit.reelsList?.length || 0;
-    const hasAllLayersSlit = (completedReelsCount >= plannedLayers && plannedLayers > 0) || (targetJobForSlit.availableRolls !== undefined && targetJobForSlit.availableRolls >= plannedLayers);
-    const isSlitStageDone = targetJobForSlit.stage === 'Slitting Completed' || targetJobForSlit.status === 'READY_FOR_CUTTING';
+    const completedReelsCount = (targetJobForSlit.reelsList || []).filter((r) => (r.rolls || 0) > 0).length;
+    const hasAllLayersSlit = completedReelsCount >= plannedLayers && plannedLayers > 0;
+    const isSlitStageDone =
+      targetJobForSlit.stage === 'Slitting Completed' ||
+      targetJobForSlit.status === 'READY_FOR_CUTTING';
 
-    // Available rolls calculation with fallback to completed layers
-    const rollsCount = (targetJobForSlit.availableRolls !== undefined && targetJobForSlit.availableRolls > 0)
-      ? targetJobForSlit.availableRolls
-      : (hasAllLayersSlit ? plannedLayers : (completedReelsCount > 0 && isSlitStageDone ? completedReelsCount : 0));
+    const hasCuttingStartedOnSource = (targetJobForSlit.runningBatches || []).some(
+      (b) => b.stage === 'Cutting' || b.machine?.startsWith('Cutting')
+    ) || jobs.some(
+      (c) => c.parentJobId === targetJobForSlit.id && (c.runningBatches || []).some((b) => b.stage === 'Cutting' || b.machine?.startsWith('Cutting'))
+    );
 
-    const hasRolls = rollsCount > 0 || (targetJobForSlit.outputWeightKg || 0) > 0 || hasAllLayersSlit;
-    
-    // If it's a child job, it is ready for cutting if the parent is ready or in progress
+    // Respect explicit 0 availableRolls once Slitting/Cutting tracking is initialized
+    const rollsCount =
+      targetJobForSlit.availableRolls !== undefined
+        ? targetJobForSlit.availableRolls
+        : (isSlitStageDone && !hasCuttingStartedOnSource
+            ? (completedReelsCount > 0 ? completedReelsCount : plannedLayers)
+            : 0);
+
+    const hasRolls = rollsCount > 0;
+
+    // If it's a child job, it is ready for cutting if the parent still has available rolls
     if (j.parentJobId) {
       const parentIsReady = parentJob && (
-        parentJob.status === 'READY_FOR_CUTTING' || 
-        parentJob.status === 'CUTTING_IN_PROGRESS' || 
+        parentJob.status === 'READY_FOR_CUTTING' ||
+        parentJob.status === 'CUTTING_IN_PROGRESS' ||
         parentJob.stage === 'Slitting Completed' ||
         hasAllLayersSlit
       );
       return hasRolls && Boolean(parentIsReady);
     }
-    
-    // If it is a parent job, we only show it in cutting if it has no child jobs.
-    // If it has child jobs, we only want to show the child jobs in cutting so the user doesn't cut the parent directly!
+
+    // If it is a parent job with child jobs, hide parent and show child jobs instead
     const hasChildren = jobs.some(child => child.parentJobId === j.id);
     if (hasChildren) {
-      return false; // Hide the parent job, show its child jobs instead!
+      return false;
     }
 
-    const isReadyOrInProgress = 
-      j.status === 'READY_FOR_CUTTING' || 
-      j.status === 'CUTTING_IN_PROGRESS' || 
+    const isReadyOrInProgress =
+      j.status === 'READY_FOR_CUTTING' ||
+      j.status === 'CUTTING_IN_PROGRESS' ||
       j.stage === 'Slitting Completed' ||
       j.stage === 'Cutting' ||
       hasAllLayersSlit;
@@ -440,12 +535,12 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
   const handleConfirmAddGlue = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!activeBatchObj) {
-      alert('⚠️ No active cutting batch selected!');
+      showToast('error', '⚠️ No active cutting batch selected!');
       return;
     }
     const issueQty = parseFloat(glueIssueInput);
     if (isNaN(issueQty) || issueQty <= 0) {
-      alert('⚠️ कृपया सही ग्लू मात्रा (KG) दर्ज करें! जैसे 5 या 10 (Please enter a valid positive quantity of glue in KG, e.g. 5 or 10)');
+      showToast('error', '⚠️ कृपया सही ग्लू मात्रा (KG) दर्ज करें! जैसे 5 या 10.');
       return;
     }
 
@@ -549,7 +644,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
     if (!activeBatchObj) return;
     const num = parseFloat(directGlueInput);
     if (isNaN(num) || num < 0) {
-      alert('⚠️ कृपया सही कुल ग्लू मात्रा (>= 0) दर्ज करें!');
+      showToast('error', '⚠️ कृपया सही कुल ग्लू मात्रा (>= 0) दर्ज करें!');
       return;
     }
     const { job, batch } = activeBatchObj;
@@ -578,7 +673,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
     });
     setActualGlueConsumed(String(num));
     setIsDirectEditGlueOpen(false);
-    alert(`✅ कुल ग्लू खपत सीधे ${num} KG पर अपडेट हो गई।`);
+    showToast('success', `✅ कुल ग्लू खपत सीधे ${num} KG पर अपडेट हो गई।`);
   };
 
   const handleGlueConsumedChange = (val: string) => {
@@ -622,16 +717,16 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
   const handleStartRun = (e: React.FormEvent) => {
     e.preventDefault();
     if (!operatorName.trim()) {
-      alert('⚠️ Mandatory: Cutting Operator Name is required!');
+      showToast('error', '⚠️ Mandatory: Cutting Operator Name is required!');
       return;
     }
     if (!selectedPendingJobId) {
-      alert('Please select a Slit Rolls Job from queue!');
+      showToast('error', '⚠️ Please select a Slit Rolls Job from queue!');
       return;
     }
     const rollsCount = parseInt(issueRollsQty, 10) || 0;
     if (rollsCount <= 0) {
-      alert('Please enter valid rolls quantity to issue!');
+      showToast('error', '⚠️ Please enter valid rolls quantity to issue!');
       return;
     }
 
@@ -645,15 +740,16 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
       : 0;
 
     if (!rollSourceJob || effectiveAvailRolls < rollsCount) {
-      alert(`⚠️ Insufficient slit rolls! Available: ${effectiveAvailRolls} Rolls. Please ensure Slitting is completed first.`);
+      showToast('error', `⚠️ Insufficient slit rolls! Available: ${effectiveAvailRolls} Rolls. Please ensure Slitting is completed first.`);
       return;
     }
 
     // Check if machine is running another job
     const activeRunning = activeBatches.find((b) => b.batch.status === 'Running');
     if (activeRunning && activeRunning.job.id !== job.id) {
-      alert(
-        `⚠️ MACHINE BUSY WITH DIFFERENT JOB!\nMachine [${selectedMachine}] is currently running Job [${activeRunning.job.id}].\nYou cannot start a new Job [${job.id}] until the active job is Finished or Placed on Hold.`
+      showToast(
+        'error',
+        `⚠️ MACHINE BUSY: [${selectedMachine}] is currently running Job [${activeRunning.job.id}]. Finish or Hold it before starting Job [${job.id}].`
       );
       return;
     }
@@ -684,7 +780,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
         return updatedJ;
       });
       logMessage = `Cutting Top-up on ${selectedMachine} (+${rollsCount} Rolls Added to Running Batch)`;
-      alert(`✅ Top-up Successful! Added ${rollsCount} more rolls to running Job ${job.id} on ${selectedMachine}.`);
+      showToast('success', `✅ Top-up Successful! Added ${rollsCount} more rolls to running Job ${job.id} on ${selectedMachine}.`);
     } else {
       // Fresh batch
       const master = getNumberingMaster(state.seriesConfig);
@@ -732,7 +828,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
 
       logMessage = `Started Cutting on ${selectedMachine} (${rollsCount} Rolls Issued) | Op: ${operatorName.toUpperCase()} | Sup: ${currentSupervisor}`;
       setSelectedActiveBatchId(batchId);
-      alert(`✅ Cutting Job ${job.id} Loaded on ${selectedMachine} (${rollsCount} Rolls)!`);
+      showToast('success', `✅ Cutting Job ${job.id} Loaded on ${selectedMachine} (${rollsCount} Rolls)!`);
     }
 
     const newLog = {
@@ -768,7 +864,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
     if (!activeBatchObj) return;
     const qty = parseFloat(forwardQtyInput) || 0;
     if (qty <= 0) {
-      alert('Please enter a valid quantity of cut crates to forward!');
+      showToast('error', '⚠️ Please enter a valid quantity of cut crates to forward!');
       return;
     }
 
@@ -853,40 +949,42 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
 
     setIsForwardModalOpen(false);
     setForwardQtyInput('');
-    alert(`✅ Forwarded ${qty} Cut Crates to Forming Queue! Machine remains RUNNING.`);
+    showToast('success', `✅ Forwarded ${qty} Cut Crates to Forming Queue! Machine remains RUNNING.`);
   };
 
   const handleConfirmQuickUnissue = () => {
     if (!activeBatchObj) return;
     const qty = parseInt(unissueQtyInput, 10) || 0;
     if (qty <= 0) {
-      alert('Please enter a valid quantity of slit rolls to return!');
+      showToast('error', '⚠️ Please enter a valid quantity of slit rolls to return!');
       return;
     }
 
     const { job, batch } = activeBatchObj;
     const curIssued = batch.issuedQty || 0;
     if (qty > curIssued) {
-      alert(`Cannot un-issue more than currently issued rolls count (${curIssued})!`);
+      showToast('error', `⚠️ Cannot un-issue more than currently issued rolls count (${curIssued})!`);
       return;
     }
 
     const remaining = curIssued - qty;
+    const rollSourceId = job.parentJobId || job.id;
 
     const updatedJobs = jobs.map((j) => {
-      if (j.id !== job.id) return j;
-      const updatedBatches = (j.runningBatches || [])
-        .map((b) => {
-          if (b.batchId !== batch.batchId) return b;
-          return { ...b, issuedQty: remaining };
-        })
-        .filter((b) => (b.issuedQty || 0) > 0 || (b.producedQty || 0) > 0);
-
-      return {
-        ...j,
-        availableRolls: (j.availableRolls || 0) + qty,
-        runningBatches: updatedBatches
-      };
+      let updatedJ = { ...j };
+      if (j.id === rollSourceId) {
+        updatedJ.availableRolls = (j.availableRolls || 0) + qty;
+      }
+      if (j.id === job.id) {
+        const updatedBatches = (j.runningBatches || [])
+          .map((b) => {
+            if (b.batchId !== batch.batchId) return b;
+            return { ...b, issuedQty: remaining };
+          })
+          .filter((b) => (b.issuedQty || 0) > 0 || (b.producedQty || 0) > 0);
+        updatedJ.runningBatches = updatedBatches;
+      }
+      return updatedJ;
     });
 
     const newLog = {
@@ -897,7 +995,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
       shift: batch.shift,
       action: `↩️ Quick Un-issue: ${qty} Slit Rolls returned to Slitting Stock (Remaining: ${remaining})`,
       worker: batch.worker,
-      user: 'cut_user',
+      user: currentSupervisor,
       rawDate: new Date().toISOString().split('T')[0],
       timestamp: new Date().toLocaleString()
     };
@@ -913,7 +1011,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
     if (remaining === 0) {
       setSelectedActiveBatchId('');
     }
-    alert(`✅ Returned ${qty} Slit Rolls back to Slitting Stock!`);
+    showToast('success', `✅ Returned ${qty} Slit Rolls back to Slitting Stock!`);
   };
 
   const handleConfirmShiftHandover = (handoverData: {
@@ -1081,15 +1179,9 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
     setAssignedHelpers(nextHelpers);
     setIsShiftHandoverModalOpen(false);
 
-    alert(
-      `✅ Cutting Shift Handover completed successfully!\n\n` +
-      `Outgoing Operator [${batch.worker}] secured record:\n` +
-      `• Full Crates: ${handoverData.sliceProducedQty} Crates\n` +
-      `• Loose Pieces: ${handoverData.sliceLoosePieces || 0} Pcs\n` +
-      `• Rejected Pieces: ${handoverData.sliceRejectedPcs || 0} Pcs\n` +
-      `• Total Prepared Blanks: ${producedPiecesSlice.toLocaleString()} Pieces\n` +
-      `• Rejection Scrap: ${handoverData.sliceScrapQty} KG\n\n` +
-      `Machine [${selectedMachine}] ongoing charge operator ${handoverData.relievedByOperator} (${handoverData.nextShift} Shift)${nextHelpers.length > 0 ? ` + ${nextHelpers.length} Helpers (${nextHelpers.join(', ')})` : ''} without stopping work.`
+    showToast(
+      'success',
+      `✅ Cutting Shift Handover Done! [${batch.worker}] -> [${handoverData.relievedByOperator}] (${handoverData.nextShift}): ${handoverData.sliceProducedQty} Crates, ${producedPiecesSlice.toLocaleString()} Blanks locked.`
     );
   };
 
@@ -1247,7 +1339,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
       logs: newLogs
     });
 
-    alert(`▶️ Machine [${selectedMachine}] status verified and cleared successfully!`);
+    showToast('success', `▶️ Machine [${selectedMachine}] resumed and verified cleanly!`);
   };
 
 
@@ -1471,10 +1563,10 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
       setShowManualStopTimeOverride(false);
       setSelectedActiveBatchId('');
       setSelectedPendingJobId('');
-      alert(`✅ Cutting Run Finished!\nMain Counter: ${totalCutPcs.toLocaleString()} Net Flat Blanks (${cratesDone} Crates + ${looseDone} Loose - ${rejectedPcsVal.toLocaleString()} Rejected Pcs). Added to inventory.${finalBatchGlueKg > 0 ? `\n• Total Glue Consumed: ${finalBatchGlueKg} KG of ${brandToDeduct} recorded.` : ''}`);
+      showToast('success', `✅ Cutting Run Finished! ${totalCutPcs.toLocaleString()} Net Flat Blanks (${cratesDone} Crates) added to inventory.`);
     } catch (err: any) {
       console.error("Database Save Failed:", err);
-      alert(`Database Save Failed: ${err.message}. Please check console or retry.`);
+      showToast('error', `⚠️ Save Failed: ${err.message}. Please retry.`);
     } finally {
       setIsSaving(false);
     }
@@ -1758,16 +1850,19 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
     setSelectedPendingJobId('');
     setShowSurplusModal(false);
     setSurplusData(null);
-    alert(`✅ Option B Surplus Run Finished!\nTotal: ${totalCutPcs.toLocaleString()} Pcs\n• Current Job Got: ${currentJobCratesDelta} Crates (${currentJobPcsDelta.toLocaleString()} Pcs)\n• ${extraNotes || 'Allocated to current customer'}`);
+    showToast('success', `✅ Surplus Run Finished! Total: ${totalCutPcs.toLocaleString()} Pcs (${currentJobCratesDelta} Crates assigned to current job).`);
   };
 
   const handleFinish = () => {
     try {
-      if (!activeBatchObj) return alert('Select batch to finish!');
+      if (!activeBatchObj) {
+        showToast('error', '⚠️ Select an active cutting batch to finish!');
+        return;
+      }
       
       // VALIDATIONS
       if (!activeBatchObj.batch.worker) {
-        alert('Cannot finish job: Operator Name is required.');
+        showToast('error', '⚠️ Cannot finish job: Operator Name is required.');
         return;
       }
       
@@ -1776,12 +1871,12 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
       const rejectedPcsVal = parseInt(rejectedPcsInput, 10) || 0;
       
       if (cratesDone <= 0 && looseDone <= 0) {
-        alert('Cannot finish job: Actual Sheets Cut (Crates or Loose pieces) is required or invalid.');
+        showToast('error', '⚠️ Cannot finish job: Please enter Actual Sheets Cut (Crates or Loose pieces).');
         return;
       }
       
       if (scrapKg.trim() === '' || isNaN(parseFloat(scrapKg))) {
-        alert('Cannot finish job: Cutting Skeleton Scrap (KG) is required or invalid.');
+        showToast('error', '⚠️ Cannot finish job: Cutting Skeleton Scrap (KG) is required or invalid.');
         return;
       }
 
@@ -1818,7 +1913,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
       executeFinishJob();
     } catch (err: any) {
       console.error("Error finishing cutting batch:", err);
-      alert(`An error occurred while finishing the run: ${err.message}`);
+      showToast('error', `⚠️ Error finishing run: ${err.message}`);
     }
   };
 
@@ -1826,14 +1921,17 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
     if (!activeBatchObj) return;
     const { job, batch } = activeBatchObj;
     const rollsToReturn = batch.issuedQty || 0;
+    const rollSourceId = job.parentJobId || job.id;
 
     const updatedJobs = jobs.map((j) => {
-      if (j.id !== job.id) return j;
-      return {
-        ...j,
-        availableRolls: (j.availableRolls || 0) + rollsToReturn,
-        runningBatches: (j.runningBatches || []).filter((b) => b.batchId !== batch.batchId)
-      };
+      let updatedJ = { ...j };
+      if (j.id === rollSourceId) {
+        updatedJ.availableRolls = (j.availableRolls || 0) + rollsToReturn;
+      }
+      if (j.id === job.id) {
+        updatedJ.runningBatches = (j.runningBatches || []).filter((b) => b.batchId !== batch.batchId);
+      }
+      return updatedJ;
     });
 
     const newLog: LogEntry = {
@@ -1862,7 +1960,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
     setRejectedPcsInput('');
     setScrapKg('');
     setGlueIssueInput('');
-    alert(`✅ Cutting run #${batch.batchId} cancelled. ${rollsToReturn} slit rolls returned to stock.`);
+    showToast('success', `✅ Cutting run #${batch.batchId} cancelled. ${rollsToReturn} slit rolls returned to stock.`);
   };
 
   return (
@@ -1902,6 +2000,19 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
           </button>
         </div>
       </div>
+
+      {toastBanner && (
+        <div className={`px-4 py-3 rounded-xl text-xs font-extrabold flex items-center justify-between shadow-sm border ${
+          toastBanner.type === 'error'
+            ? 'bg-rose-50 border-rose-300 text-rose-800'
+            : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+        }`}>
+          <span>{toastBanner.text}</span>
+          <button type="button" onClick={() => setToastBanner(null)} className="underline text-[11px] cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* ========================================================================= */}
       {/* VISUAL WORKSTATION FLOOR SELECTOR */}
@@ -2664,7 +2775,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
               </div>
 
               {/* Action Buttons */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 pt-1">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setIsCrewModalOpen(true)}
@@ -2690,6 +2801,17 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
                   className="py-2.5 bg-[#805ad5] hover:bg-[#6b46c1] text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1 cursor-pointer shadow-xs"
                 >
                   <Zap className="w-3.5 h-3.5" /> Forward Partial
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnissueQtyInput('1');
+                    setIsUnissueModalOpen(true);
+                  }}
+                  className="py-2.5 bg-slate-700 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1 cursor-pointer shadow-xs"
+                  title="Return unused slit rolls back to Slitting stock"
+                >
+                  <Undo2 className="w-3.5 h-3.5" /> Issue Return
                 </button>
                 <button
                   type="button"
@@ -2778,8 +2900,8 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
                 required
               />
               <datalist id="cutWorkerList">
-                {cutWorkers.map((w) => (
-                  <option key={w} value={w} />
+                {cutWorkers.map((w, idx) => (
+                  <option key={`${w}-${idx}`} value={w} />
                 ))}
               </datalist>
             </div>
@@ -2802,9 +2924,11 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
               </label>
               <select
                 value={filterProduct}
-                onChange={(e) => setFilterProduct(e.target.value)}
-                disabled={!!selectedPendingJobId}
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
+                onChange={(e) => {
+                  setFilterProduct(e.target.value);
+                  setSelectedPendingJobId('');
+                }}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 outline-none"
               >
                 <option value="">-- ALL PRODUCTS --</option>
                 {(state.products && state.products.length > 0 ? state.products : PRODUCTS).map((p) => (
@@ -2910,9 +3034,11 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
                 const reelsLabel = allReels.length > 1
                   ? `Jumbo Reels (${allReels.length}): ${allReels.join(', ')}`
                   : `Reel: ${allReels[0] || j.reelNo || 'RL-RAW-001'}`;
+                const parentSrc = j.parentJobId ? jobs.find(p => p.id === j.parentJobId) : null;
+                const availRollsDisplay = parentSrc ? (parentSrc.availableRolls ?? 0) : (j.availableRolls ?? 0);
                 return (
                   <option key={j.id} value={j.id}>
-                    {j.id} - {j.product} [{reelsLabel}] [{j.gsm || j.targetGsm || '-'}] [{j.paperBrand || 'ITC'}] (Avail: {j.availableRolls} Rolls)
+                    {j.id} - {j.product} [{reelsLabel}] [{j.gsm || j.targetGsm || '-'}] [{j.paperBrand || 'ITC'}] (Avail: {availRollsDisplay} Rolls)
                   </option>
                 );
               })}
@@ -2922,6 +3048,8 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
           {selectedPendingJob && (() => {
             const allReels = getJobAllReels(selectedPendingJob);
             const reelBreakdown = getJobReelItemsBreakdown(selectedPendingJob);
+            const parentSrc = selectedPendingJob.parentJobId ? jobs.find(p => p.id === selectedPendingJob.parentJobId) : null;
+            const availRollsDisplay = parentSrc ? (parentSrc.availableRolls ?? 0) : (selectedPendingJob.availableRolls ?? 0);
             return (
               <div className="p-3.5 bg-blue-50/90 border-2 border-blue-200 rounded-xl text-xs space-y-2.5 shadow-2xs">
                 <div className="flex items-center justify-between flex-wrap gap-2 border-b border-blue-200/80 pb-2">
@@ -2938,7 +3066,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
                   <div className="flex items-center gap-2">
                     <span className="text-slate-600 font-medium">Available Slit Rolls:</span>
                     <span className="font-black text-sm text-blue-800 bg-white px-2 py-0.5 rounded border border-blue-300">
-                      {selectedPendingJob.availableRolls} Rolls
+                      {availRollsDisplay} Rolls
                     </span>
                   </div>
                 </div>
@@ -3193,6 +3321,29 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
           const stock = j.availableCuttingCrates || 0;
           const stockPieces = stock > 0 ? Math.round(stock * cutPcsStd) : 0;
 
+          const hasActiveCutting = cutBatches.some((b) => b.status === 'Running' || b.status === 'Held');
+          const parentSrc = j.parentJobId ? jobs.find((p) => p.id === j.parentJobId) : null;
+          const effectiveAvailRolls = parentSrc ? (parentSrc.availableRolls || 0) : (j.availableRolls || 0);
+          const isPastCuttingStage =
+            j.stage === 'Cutting Completed' ||
+            j.stage === 'Forming' ||
+            j.stage === 'QC' ||
+            j.stage === 'Packing' ||
+            j.stage === 'Dispatched' ||
+            j.status === 'CUTTING_COMPLETED' ||
+            j.status === 'Completed';
+          const isActiveInCutting =
+            hasActiveCutting ||
+            (!isPastCuttingStage &&
+              (effectiveAvailRolls > 0 ||
+                j.stage === 'Slitting Completed' ||
+                j.stage === 'Cutting' ||
+                j.status === 'READY_FOR_CUTTING' ||
+                j.status === 'CUTTING_IN_PROGRESS'));
+          const isCompletedInCutting =
+            !hasActiveCutting &&
+            (isPastCuttingStage || (cutBatches.length > 0 && effectiveAvailRolls <= 0));
+
           // Status representation
           let statusText = j.stage || '';
           if (stock > 0) {
@@ -3219,11 +3370,23 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
             statusText,
             cutStageLedger,
             cutBatches,
+            isActiveInCutting,
+            isCompletedInCutting
           };
         });
 
-        // 1. Global Filter
+        const activeCount = processedJobs.filter((item) => item.isActiveInCutting).length;
+        const completedCount = processedJobs.filter((item) => item.isCompletedInCutting).length;
+
+        // 0. Stage Queue Tab Filter
         let filtered = processedJobs;
+        if (tableTab === 'ACTIVE') {
+          filtered = filtered.filter((item) => item.isActiveInCutting);
+        } else if (tableTab === 'COMPLETED') {
+          filtered = filtered.filter((item) => item.isCompletedInCutting);
+        }
+
+        // 1. Global Filter
         if (tableSearch.trim()) {
           const q = tableSearch.toLowerCase();
           filtered = filtered.filter((item) => {
@@ -3325,6 +3488,41 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
                 <p className="text-xs text-slate-500 m-0">
                   Reel number, GSM, and forward traceability status for each cutting job ID
                 </p>
+                <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setTableTab('ACTIVE')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      tableTab === 'ACTIVE'
+                        ? 'bg-teal-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    ⚡ Active Queue ({activeCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTableTab('COMPLETED')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      tableTab === 'COMPLETED'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    ✅ Completed / Edit ({completedCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTableTab('ALL')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      tableTab === 'ALL'
+                        ? 'bg-slate-800 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    All ({processedJobs.length})
+                  </button>
+                </div>
               </div>
               <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
                 <button
@@ -3606,21 +3804,43 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
                           )}
                         </td>
                         <td className="p-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setGenealogyModalJob(j);
-                            }}
-                            className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-[11px] transition shadow-xs inline-flex items-center gap-1 cursor-pointer"
-                            title="Track Lot & Shift-wise Genealogy History (ऑपरेटर एवं शिफ्ट वार सम्पूर्ण विवरण)"
-                          >
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>Track Lot</span>
-                          </button>
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setGenealogyModalJob(j);
+                              }}
+                              className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-[11px] transition shadow-xs inline-flex items-center gap-1 cursor-pointer"
+                              title="Track Lot & Shift-wise Genealogy History (ऑपरेटर एवं शिफ्ट वार सम्पूर्ण विवरण)"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span>Track Lot</span>
+                            </button>
+                            {item.isCompletedInCutting && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditCuttingJob(j)}
+                                className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg font-bold text-[11px] transition inline-flex items-center gap-1 cursor-pointer"
+                                title="Edit Completed Cutting Entry"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
                   })}
+                  {filtered.length === 0 && (
+                    <tr>
+                      <td colSpan={11} className="p-8 text-center text-slate-400 font-bold text-xs">
+                        {tableTab === 'ACTIVE'
+                          ? 'No active jobs in Cutting queue right now. Completed jobs are under the "✅ Completed / Edit" tab.'
+                          : 'No jobs match the selected tab or search filter.'}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -3692,6 +3912,52 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
       )}
 
 
+
+      {/* Un-issue Slit Rolls Modal */}
+      {isUnissueModalOpen && activeBatchObj && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+              <Undo2 className="w-5 h-5 text-slate-700" />
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 m-0">Return Slit Rolls (Un-issue)</h3>
+                <p className="text-[11px] text-slate-500 m-0">Return unused slit rolls back to Slitting stock</p>
+              </div>
+            </div>
+            <div className="space-y-2 text-xs">
+              <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 flex justify-between">
+                <span>Currently Issued on {selectedMachine}:</span>
+                <strong>{activeBatchObj.batch.issuedQty || 0} Slit Rolls</strong>
+              </div>
+              <label className="block font-bold text-slate-700 uppercase">Quantity to Return:</label>
+              <input
+                type="number"
+                min={1}
+                max={activeBatchObj.batch.issuedQty || 1}
+                value={unissueQtyInput}
+                onChange={(e) => setUnissueQtyInput(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-bold"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsUnissueModalOpen(false)}
+                className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmQuickUnissue}
+                className="px-4 py-2 text-xs font-extrabold text-white bg-slate-800 hover:bg-slate-900 rounded-xl cursor-pointer flex items-center gap-1"
+              >
+                <Undo2 className="w-3.5 h-3.5" /> Return Rolls
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Cancel Run Confirm Modal */}
       {isCancelConfirmOpen && activeBatchObj && (
@@ -3795,31 +4061,57 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
               </p>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-center justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => {
-                  const pass = prompt("Enter Supervisor Master Password ('MANOJ' or '1234') to Authorize Override:");
-                  if (pass === 'MANOJ' || pass === '1234') {
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <input
+                  type="password"
+                  value={overridePasswordInput}
+                  onChange={(e) => {
+                    setOverridePasswordInput(e.target.value);
+                    setOverrideError(null);
+                  }}
+                  placeholder="Supervisor Override Password (MANOJ / 1234)"
+                  className="flex-1 px-3 py-2 bg-amber-50 border border-amber-300 rounded-xl text-xs font-bold text-slate-800 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pass = overridePasswordInput.trim();
+                    const adminPass = state.adminPassword || 'MANOJ';
+                    if (pass.toUpperCase() === 'MANOJ' || pass === '1234' || pass === adminPass) {
+                      setOverrideError(null);
+                      setOverridePasswordInput('');
+                      setAuditMismatchError(null);
+                      executeFinishJob(true);
+                    } else {
+                      setOverrideError('❌ Invalid Supervisor Password. Enter MANOJ or 1234.');
+                    }
+                  }}
+                  className="px-4 py-2.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold text-xs rounded-xl transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Shield className="w-4 h-4 text-amber-700" />
+                  <span>Authorize Override & Finish</span>
+                </button>
+              </div>
+              {overrideError && (
+                <p className="text-xs font-extrabold text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg">
+                  {overrideError}
+                </p>
+              )}
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverrideError(null);
+                    setOverridePasswordInput('');
                     setAuditMismatchError(null);
-                    executeFinishJob(true);
-                  } else if (pass !== null) {
-                    alert('❌ Invalid Supervisor Password. Override aborted.');
-                  }
-                }}
-                className="w-full sm:w-auto px-4 py-2.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold text-xs rounded-xl transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Shield className="w-4 h-4 text-amber-700" />
-                <span>Authorize Supervisor Override & Finish</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setAuditMismatchError(null)}
-                className="w-full sm:w-auto px-5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs rounded-xl transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Acknowledge & Correct Quantities</span>
-              </button>
+                  }}
+                  className="w-full sm:w-auto px-5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs rounded-xl transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Acknowledge & Correct Quantities</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -3955,7 +4247,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
                 onClick={() => {
                   const val = parseFloat(actualGlueConsumed) || 0;
                   if (val <= 0) {
-                    alert('⚠️ Please enter a valid quantity of glue consumed!');
+                    showToast('error', '⚠️ Please enter a valid quantity of glue consumed!');
                     return;
                   }
                   const brandToDeduct = activeBatchObj.job.targetGlueBrand || 'Pidilite W-10 (Food Grade Adhesive)';
@@ -3983,7 +4275,7 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
                   });
 
                   setShowSpecModal(false);
-                  alert(`✅ Specification Confirmed!\n• Planned Brand: ${brandToDeduct}\n• Actual Glue: ${val} KG has been saved and integrated with the active run.`);
+                  showToast('success', `✅ Adhesive Specification Saved: ${brandToDeduct} (${val} KG).`);
                 }}
                 className="px-4 py-2 text-xs font-extrabold text-white bg-teal-600 hover:bg-teal-700 rounded-xl cursor-pointer shadow-xs flex items-center gap-1"
               >
@@ -4127,6 +4419,117 @@ export const CuttingView: React.FC<CuttingViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Edit Completed Cutting Entry Modal */}
+      {editingCompletedJob && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditedCuttingJob}
+            className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200 animate-in fade-in duration-150"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Pencil className="w-5 h-5 text-amber-600" />
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 m-0">Edit Completed Cutting Entry</h3>
+                  <p className="text-[11px] text-slate-500 m-0">
+                    Job #{editingCompletedJob.id} ({editingCompletedJob.product})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingCompletedJob(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Avail. Cut Crates (Forming Queue)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  value={editAvailCutCrates}
+                  onChange={(e) => setEditAvailCutCrates(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Total Cut Blanks (Pcs)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editTotalCutPieces}
+                  onChange={(e) => setEditTotalCutPieces(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Material Scrap (KG)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={editCutScrapKg}
+                  onChange={(e) => setEditCutScrapKg(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Rejected Blanks (Pcs)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editCutRejectedPcs}
+                  onChange={(e) => setEditCutRejectedPcs(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block font-bold text-slate-700 mb-1">Glue Used (KG)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={editGlueUsageKg}
+                  onChange={(e) => setEditGlueUsageKg(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block font-bold text-slate-700 mb-1">Remark / Lot Note</label>
+                <input
+                  type="text"
+                  value={editCutRemark}
+                  onChange={(e) => setEditCutRemark(e.target.value)}
+                  placeholder="Optional correction note..."
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setEditingCompletedJob(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-extrabold shadow-xs cursor-pointer flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" /> Save Changes
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Truck, FileText, CheckCircle2 } from 'lucide-react';
-import { FactoryState } from '../../types';
+import { ArrowLeft, Truck, FileText, CheckCircle2, Pencil, X, Check } from 'lucide-react';
+import { FactoryState, PackJob, DispatchLog } from '../../types';
 
 interface DispatchViewProps {
   state: FactoryState;
@@ -21,6 +21,93 @@ export const DispatchView: React.FC<DispatchViewProps> = ({
   const [gtNo, setGtNo] = useState('');
   const [dispatchDate, setDispatchDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [dispatchQuantities, setDispatchQuantities] = useState<Record<string, number>>({});
+  const [toastBanner, setToastBanner] = useState<{ type: 'error' | 'success' | 'info'; message: string } | null>(null);
+  const showToast = (message: string, type: 'error' | 'success' | 'info' = 'info') => {
+    setToastBanner({ type, message });
+    setTimeout(() => {
+      setToastBanner((prev) => (prev?.message === message ? null : prev));
+    }, 5500);
+  };
+
+  // Completed Dispatch Edit Modal State
+  const [editingDispatch, setEditingDispatch] = useState<{
+    packJob: PackJob;
+    logIdx: number;
+    log: DispatchLog;
+  } | null>(null);
+  const [editInvoiceNo, setEditInvoiceNo] = useState('');
+  const [editGtNo, setEditGtNo] = useState('');
+  const [editDispatchDate, setEditDispatchDate] = useState('');
+  const [editBoxes, setEditBoxes] = useState('');
+
+  const handleOpenEditDispatch = (packJob: PackJob, logIdx: number, log: DispatchLog) => {
+    setEditingDispatch({ packJob, logIdx, log });
+    setEditInvoiceNo(log.invoiceNo || '');
+    setEditGtNo(log.gtNo || '');
+    setEditDispatchDate(log.date || new Date().toISOString().split('T')[0]);
+    setEditBoxes(String(log.boxes || 0));
+  };
+
+  const handleSaveEditedDispatch = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingDispatch) return;
+    const { packJob, logIdx } = editingDispatch;
+    const newBoxes = Math.max(0, parseInt(editBoxes, 10) || 0);
+    const invUpper = editInvoiceNo.trim().toUpperCase();
+    const gtUpper = editGtNo.trim().toUpperCase();
+
+    const updatedPackJobs = packJobs.map((pj) => {
+      if (pj.id !== packJob.id) return pj;
+      const updatedLogs = (pj.dispatchLogs || []).map((dl, idx) => {
+        if (idx !== logIdx) return dl;
+        return {
+          ...dl,
+          invoiceNo: invUpper || dl.invoiceNo,
+          gtNo: gtUpper || dl.gtNo,
+          date: editDispatchDate || dl.date,
+          boxes: newBoxes,
+          pcs: newBoxes * (pj.pcsPerBox || 1)
+        };
+      });
+      const totalDispatchedBoxes = updatedLogs.reduce((sum, dl) => sum + (dl.boxes || 0), 0);
+      const isFullyDone = totalDispatchedBoxes * (pj.pcsPerBox || 1) >= pj.orderQty;
+      const newStatus =
+        totalDispatchedBoxes <= 0
+          ? ((pj.packedBoxes || 0) * (pj.pcsPerBox || 1) >= pj.orderQty ? 'Finished Packing' : 'Partially Packed')
+          : isFullyDone
+            ? '100% Dispatched & Closed'
+            : 'Partially Dispatched';
+
+      return {
+        ...pj,
+        dispatchedBoxes: totalDispatchedBoxes,
+        status: newStatus,
+        dispatchLogs: updatedLogs
+      };
+    });
+
+    const newAuditLog = {
+      jobId: packJob.id,
+      product: packJob.kitType,
+      stage: 'Dispatch',
+      machine: 'DISPATCH-EDIT',
+      action: `✏️ Dispatch Entry Edited for ${packJob.customer}: Bill=${invUpper}, GT=${gtUpper}, Boxes=${newBoxes}, Date=${editDispatchDate}`,
+      worker: 'DISPATCH',
+      user: 'disp_user',
+      rawDate: new Date().toISOString().split('T')[0],
+      timestamp: new Date().toLocaleString()
+    };
+
+    onSaveState({
+      ...state,
+      packJobs: updatedPackJobs,
+      logs: [...(state.logs || []), newAuditLog]
+    });
+
+    const savedCust = packJob.customer;
+    setEditingDispatch(null);
+    showToast(`Updated dispatch entry for ${savedCust} (Bill: ${invUpper || 'N/A'}, ${newBoxes} Boxes).`, 'success');
+  };
 
   // Collect customers who have ready boxes
   const readyCustomers = Array.from(
@@ -49,7 +136,7 @@ export const DispatchView: React.FC<DispatchViewProps> = ({
   const handleDispatch = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCust || !invoiceNo.trim() || !gtNo.trim()) {
-      alert('Please fill Party Name, Invoice Number, and GT/Vehicle number!');
+      showToast('Please fill Party Name, Invoice Number, and GT/Vehicle number!', 'error');
       return;
     }
 
@@ -95,7 +182,7 @@ export const DispatchView: React.FC<DispatchViewProps> = ({
     });
 
     if (dispatchedItems.length === 0) {
-      alert('Please specify at least 1 valid box count to dispatch!');
+      showToast('Please specify at least 1 valid box count to dispatch!', 'error');
       return;
     }
 
@@ -111,8 +198,38 @@ export const DispatchView: React.FC<DispatchViewProps> = ({
       timestamp: new Date().toLocaleString()
     };
 
+    const dispatchedOrderJobIds = new Set<string>();
+    updatedPackJobs.forEach((pj) => {
+      if (pj.status === '100% Dispatched & Closed' && pj.issuedCrates) {
+        Object.keys(pj.issuedCrates).forEach((jId) => dispatchedOrderJobIds.add(jId));
+      }
+    });
+
+    const updatedJobs = (state.jobs || []).map((j) => {
+      if (!dispatchedOrderJobIds.has(j.id)) return j;
+      const hasRemainingFactoryStock =
+        (j.availableRolls || 0) > 0 ||
+        (j.availableCuttingCrates || 0) > 0 ||
+        (j.availableFormingCrates || 0) > 0 ||
+        (j.availableForQcCrates || 0) > 0 ||
+        (j.availableQcCrates || 0) > 0;
+      const hasOpenPackOrderUsingJob = updatedPackJobs.some(
+        (pj) =>
+          pj.issuedCrates?.[j.id] &&
+          pj.status !== '100% Dispatched & Closed'
+      );
+      if (!hasRemainingFactoryStock && !hasOpenPackOrderUsingJob) {
+        return {
+          ...j,
+          stage: 'Dispatched'
+        };
+      }
+      return j;
+    });
+
     onSaveState({
       ...state,
+      jobs: updatedJobs,
       packJobs: updatedPackJobs,
       logs: [...state.logs, newAuditLog]
     });
@@ -135,6 +252,26 @@ export const DispatchView: React.FC<DispatchViewProps> = ({
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm mb-6 max-w-3xl mx-auto">
+      {toastBanner && (
+        <div
+          className={`mb-4 px-4 py-3 rounded-xl border shadow-sm flex items-center justify-between gap-3 text-xs font-extrabold ${
+            toastBanner.type === 'error'
+              ? 'bg-rose-50 border-rose-300 text-rose-800'
+              : toastBanner.type === 'success'
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                : 'bg-blue-50 border-blue-300 text-blue-800'
+          }`}
+        >
+          <span>{toastBanner.message}</span>
+          <button
+            type="button"
+            onClick={() => setToastBanner(null)}
+            className="p-1 rounded hover:bg-black/5 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-5 flex-wrap gap-2">
         <button
           onClick={onBackToHub}
@@ -201,7 +338,7 @@ export const DispatchView: React.FC<DispatchViewProps> = ({
                         <label className="text-slate-600 font-bold">Dispatch Boxes:</label>
                         <input
                           type="number"
-                          min={1}
+                          min={0}
                           max={readyBoxes}
                           value={curVal}
                           onChange={(e) =>
@@ -272,6 +409,214 @@ export const DispatchView: React.FC<DispatchViewProps> = ({
           </button>
         </div>
       </form>
+
+      {/* ======================================================== */}
+      {/* ✅ COMPLETED DISPATCHES HISTORY & EDIT */}
+      {/* ======================================================== */}
+      {(() => {
+        const dispatchHistoryRows: Array<{
+          packJob: PackJob;
+          logIdx: number;
+          log: DispatchLog;
+        }> = [];
+        packJobs.forEach((pj) => {
+          (pj.dispatchLogs || []).forEach((dl, idx) => {
+            dispatchHistoryRows.push({ packJob: pj, logIdx: idx, log: dl });
+          });
+        });
+        dispatchHistoryRows.sort((a, b) => (b.log.date || '').localeCompare(a.log.date || ''));
+
+        return (
+          <div className="mt-8 pt-6 border-t border-slate-200 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-teal-600" />
+                <h4 className="text-sm font-extrabold text-[#1a365d] uppercase tracking-wide m-0">
+                  Completed Dispatches History & Edit
+                </h4>
+              </div>
+              <span className="text-xs font-extrabold bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-full">
+                Total Dispatches: {dispatchHistoryRows.length}
+              </span>
+            </div>
+
+            {dispatchHistoryRows.length === 0 ? (
+              <div className="p-6 text-center bg-slate-50 border border-dashed border-slate-200 rounded-xl text-slate-500 text-xs font-semibold">
+                No completed dispatches yet. Dispatched invoices and challans will appear here for tracking & editing.
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl shadow-2xs">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-900 text-white font-extrabold uppercase text-[10px] tracking-wider">
+                      <th className="px-3 py-2.5">Date</th>
+                      <th className="px-3 py-2.5">Invoice / Bill</th>
+                      <th className="px-3 py-2.5">GT / Vehicle</th>
+                      <th className="px-3 py-2.5">Customer & Order</th>
+                      <th className="px-3 py-2.5 text-right">Dispatched</th>
+                      <th className="px-3 py-2.5 text-center">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 bg-white">
+                    {dispatchHistoryRows.map((row, idx) => (
+                      <tr key={`${row.packJob.id}-${row.logIdx}-${idx}`} className="hover:bg-slate-50 transition">
+                        <td className="px-3 py-2.5 font-bold text-slate-800 whitespace-nowrap">
+                          {row.log.date}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono font-black text-blue-800 whitespace-nowrap">
+                          {row.log.invoiceNo}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono font-bold text-slate-700 whitespace-nowrap">
+                          {row.log.gtNo}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-bold text-slate-900">{row.packJob.customer}</div>
+                          <div className="text-[10px] text-slate-500">
+                            {row.packJob.id} — {row.packJob.kitType}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <div className="font-black text-emerald-700">
+                            {(row.log.boxes || 0).toLocaleString()} Boxes
+                          </div>
+                          <div className="text-[10px] text-slate-500 font-bold">
+                            {(row.log.pcs || 0).toLocaleString()} Pcs
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-center">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenChallanModal({
+                                  customer: row.packJob.customer,
+                                  invoiceNo: row.log.invoiceNo,
+                                  gtNo: row.log.gtNo,
+                                  date: row.log.date,
+                                  items: [
+                                    {
+                                      orderId: row.packJob.id,
+                                      item: row.packJob.kitType,
+                                      boxes: row.log.boxes,
+                                      pcs: row.log.pcs
+                                    }
+                                  ],
+                                  totalBoxes: row.log.boxes,
+                                  userName: 'DISPATCH DESK'
+                                })
+                              }
+                              className="px-2 py-1 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300 rounded-lg font-bold text-[11px] transition cursor-pointer"
+                            >
+                              Challan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditDispatch(row.packJob, row.logIdx, row.log)}
+                              className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg font-bold text-[11px] transition inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Edit Dispatch Entry Modal */}
+      {editingDispatch && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditedDispatch}
+            className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200 animate-in fade-in duration-150"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Pencil className="w-5 h-5 text-amber-600" />
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 m-0">Edit Completed Dispatch</h3>
+                  <p className="text-[11px] text-slate-500 m-0">
+                    {editingDispatch.packJob.id} — {editingDispatch.packJob.customer}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingDispatch(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Invoice / Bill No.</label>
+                <input
+                  type="text"
+                  value={editInvoiceNo}
+                  onChange={(e) => setEditInvoiceNo(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">GT / Vehicle No.</label>
+                <input
+                  type="text"
+                  value={editGtNo}
+                  onChange={(e) => setEditGtNo(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Dispatch Date</label>
+                <input
+                  type="date"
+                  value={editDispatchDate}
+                  onChange={(e) => setEditDispatchDate(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Dispatched Boxes</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={editBoxes}
+                  onChange={(e) => setEditBoxes(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setEditingDispatch(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-extrabold shadow-xs cursor-pointer flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" /> Save Changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

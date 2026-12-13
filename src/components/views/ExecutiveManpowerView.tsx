@@ -376,8 +376,8 @@ export const ExecutiveManpowerView: React.FC<ExecutiveManpowerViewProps> = ({
               {operatorStats.length === 0 ? (
                 <div className="text-center py-6 text-slate-400 text-xs italic">No operator stats available</div>
               ) : (
-                operatorStats.map((op) => (
-                  <div key={op.name} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                operatorStats.map((op, idx) => (
+                  <div key={`${op.name}-${idx}`} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="font-extrabold text-xs text-blue-950">{op.name}</span>
                       <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${

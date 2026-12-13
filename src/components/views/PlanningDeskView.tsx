@@ -57,15 +57,27 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
   const targetGsmList = state.targetGsmMaster && state.targetGsmMaster.length > 0 ? state.targetGsmMaster : TARGET_GSM_DEFAULT;
   const defaultPlannedGsm = (state.targetGsmMaster && state.targetGsmMaster.length > 0) ? state.targetGsmMaster[0] : (targetGsmList[0] || '120 GSM');
 
-  // Filter & Search
+  // Filter & Search (Default to ACTIVE queue so Completed plans stay cleanly separated)
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'Scheduled' | 'In-Progress' | 'Completed'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ACTIVE' | 'Scheduled' | 'In-Progress' | 'Completed' | 'ALL'>('ACTIVE');
 
   // Confirmation modal states (replaces window.confirm which fails in sandboxed iframe)
   const [planToDeleteId, setPlanToDeleteId] = useState<string | null>(null);
   const [deletePasswordInput, setDeletePasswordInput] = useState<string>('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleteAllModalOpen, setIsDeleteAllModalOpen] = useState(false);
   const [deleteAllPasswordInput, setDeleteAllPasswordInput] = useState<string>('');
+  const [deleteAllError, setDeleteAllError] = useState<string | null>(null);
+  const [planToReopenId, setPlanToReopenId] = useState<string | null>(null);
+  const [planModalError, setPlanModalError] = useState<string | null>(null);
+  const [toastBanner, setToastBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const showToast = (type: 'success' | 'error', text: string) => {
+    setToastBanner({ type, text });
+    setTimeout(() => {
+      setToastBanner((prev) => (prev?.text === text ? null : prev));
+    }, 5500);
+  };
 
   // Modal / Drawer state for creating / editing a plan
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
@@ -262,7 +274,11 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
 
   const filteredPlans = [...productionPlans]
     .filter((p) => {
-      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+      if (statusFilter === 'ACTIVE') {
+        if (p.status !== 'Scheduled' && p.status !== 'In-Progress') return false;
+      } else if (statusFilter !== 'ALL' && p.status !== statusFilter) {
+        return false;
+      }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         return (
@@ -375,14 +391,16 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
         { id: '3', name: 'Customer C', qty: 100000 }
       ]);
     }
+    setPlanModalError(null);
     setIsPlanModalOpen(true);
   };
 
   const handleSavePlan = (e: React.FormEvent) => {
     e.preventDefault();
+    setPlanModalError(null);
 
     if (formSelectedGsms.length === 0) {
-      alert('⚠️ MANDATORY: कृपया सबमिट करने से पहले कम से कम एक Paper GSM (जैसे 120 GSM या 60 GSM) अवश्य चुनें! पहले से कोई जीएसएम सिलेक्टेड नहीं रखा गया है ताकि गलती न हो।');
+      setPlanModalError('⚠️ MANDATORY: कृपया सबमिट करने से पहले कम से कम एक Paper GSM (जैसे 120 GSM या 60 GSM) अवश्य चुनें!');
       return;
     }
 
@@ -448,7 +466,7 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
         productionPlans: updatedPlans
       });
       setIsPlanModalOpen(false);
-      alert(`✅ Production Plan [${editingPlanId}] & Job Card specifications updated successfully!`);
+      showToast('success', `✅ Production Plan [${editingPlanId}] & Job Card specifications updated successfully!`);
     } else {
       // Robust sequence calculation across existing plans and deleted plan IDs
       const master = getNumberingMaster(state.seriesConfig);
@@ -583,18 +601,20 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
         ]
       });
       setIsPlanModalOpen(false);
-      alert(
+      showToast(
+        'success',
         isMultiCustomerSplit
-          ? `✅ Parent Plan [${planId}] Created!\n• Parent Job: [${jobId}] (handles Slitting)\n• Child Jobs Created for Customers: ${customerAllocations.map((c, idx) => `\n   - [${jobId}-${String.fromCharCode(65 + idx)}] ${c.name}: ${c.qty.toLocaleString()} Pcs`).join('')}`
-          : `✅ New Production Plan Created!\nPlan ID: [${planId}]\nJob ID: [${jobId}]\nTarget: ${formTargetLayers} Layers (${effectivePlannedLayers.map(l => `${l.requiredReels}x ${l.gsm} GSM ${l.type}`).join(' + ')}) | ${formTargetLengthMeters} Meters`
+          ? `✅ Parent Plan [${planId}] & Job [${jobId}] Created with ${customerAllocations.length} Customer Split Child Jobs!`
+          : `✅ Plan [${planId}] & Job [${jobId}] Created (${formTargetLayers} Layers | ${formTargetLengthMeters} Meters)!`
       );
     }
   };
 
   const handleDeletePlanConfirm = (planId: string) => {
+    setDeleteError(null);
     const correctPass = state.adminPassword || 'MANOJ';
     if (deletePasswordInput.trim() !== correctPass && deletePasswordInput.trim().toUpperCase() !== 'MANOJ') {
-      alert("⚠️ Incorrect admin password! Deletion cancelled.");
+      setDeleteError('⚠️ Incorrect admin password! Deletion cancelled.');
       return;
     }
 
@@ -634,12 +654,15 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
     }
     setPlanToDeleteId(null);
     setDeletePasswordInput('');
+    setDeleteError(null);
+    showToast('success', `✅ Plan [${planId}] deleted with cascade backup.`);
   };
 
   const handleDeleteAllPlansConfirm = () => {
+    setDeleteAllError(null);
     const correctPass = state.adminPassword || 'MANOJ';
     if (deleteAllPasswordInput.trim() !== correctPass && deleteAllPasswordInput.trim().toUpperCase() !== 'MANOJ') {
-      alert("⚠️ Incorrect admin password! Deletion cancelled.");
+      setDeleteAllError('⚠️ Incorrect admin password! Deletion cancelled.');
       return;
     }
 
@@ -669,6 +692,8 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
     });
     setIsDeleteAllModalOpen(false);
     setDeleteAllPasswordInput('');
+    setDeleteAllError(null);
+    showToast('success', `✅ All ${allPlanIds.length} production plans removed with JSON backup.`);
   };
 
   const handleDownloadPlansCSV = () => {
@@ -692,14 +717,38 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
   };
 
   const handleToggleStatus = (planId: string, nextStatus: 'Scheduled' | 'In-Progress' | 'Completed') => {
+    const targetPlan = productionPlans.find((p) => p.id === planId);
+    if (targetPlan?.status === 'Completed' && nextStatus !== 'Completed') {
+      setPlanToReopenId(planId);
+      return;
+    }
     const updated = productionPlans.map((p) => {
       if (p.id !== planId) return p;
-      return { ...p, status: nextStatus };
+      return {
+        ...p,
+        status: nextStatus,
+        reopenedManually: nextStatus === 'Completed' ? false : p.reopenedManually
+      };
     });
     onSaveState({
       ...state,
       productionPlans: updated
     });
+    showToast('success', `✅ Plan [${planId}] marked as ${nextStatus}.`);
+  };
+
+  const confirmReopenPlan = () => {
+    if (!planToReopenId) return;
+    const updated = productionPlans.map((p) => {
+      if (p.id !== planToReopenId) return p;
+      return { ...p, status: 'In-Progress' as const, reopenedManually: true };
+    });
+    onSaveState({
+      ...state,
+      productionPlans: updated
+    });
+    showToast('success', `🔄 Plan [${planToReopenId}] re-opened to In-Progress and shown back in Slitting Queue.`);
+    setPlanToReopenId(null);
   };
 
   const handleAddMotherReel = (e: React.FormEvent) => {
@@ -722,7 +771,7 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
       motherReelInventory: [newReel, ...motherReelInventory]
     });
     setIsMotherReelModalOpen(false);
-    alert(`✅ Mother Reel [${newReelId}] added to warehouse inventory!`);
+    showToast('success', `✅ Mother Reel [${newReelId}] added to warehouse inventory!`);
   };
 
   return (
@@ -780,6 +829,18 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
       </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 space-y-6">
+        {toastBanner && (
+          <div className={`px-4 py-3 rounded-xl text-xs font-extrabold flex items-center justify-between shadow-sm border ${
+            toastBanner.type === 'error'
+              ? 'bg-rose-50 border-rose-300 text-rose-800'
+              : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+          }`}>
+            <span>{toastBanner.text}</span>
+            <button type="button" onClick={() => setToastBanner(null)} className="underline text-[11px] cursor-pointer">
+              Dismiss
+            </button>
+          </div>
+        )}
         {/* Metric Cards Banner */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-2xs">
@@ -832,19 +893,27 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
             />
           </div>
 
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
-            {(['ALL', 'Scheduled', 'In-Progress', 'Completed'] as const).map((st) => (
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg flex-wrap">
+            {([
+              { key: 'ACTIVE', label: `Active Queue (${scheduledCount + inProgressCount})` },
+              { key: 'Scheduled', label: `Scheduled (${scheduledCount})` },
+              { key: 'In-Progress', label: `In-Progress (${inProgressCount})` },
+              { key: 'Completed', label: `Completed / Edit (${completedCount})` },
+              { key: 'ALL', label: `All (${totalPlans})` }
+            ] as const).map((tab) => (
               <button
-                key={st}
+                key={tab.key}
                 type="button"
-                onClick={() => setStatusFilter(st)}
+                onClick={() => setStatusFilter(tab.key)}
                 className={`px-3 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
-                  statusFilter === st
-                    ? 'bg-white text-blue-900 shadow-2xs'
+                  statusFilter === tab.key
+                    ? tab.key === 'Completed'
+                      ? 'bg-emerald-700 text-white shadow-2xs'
+                      : 'bg-white text-blue-900 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {st}
+                {tab.label}
               </button>
             ))}
           </div>
@@ -1051,7 +1120,7 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
 
                         <td className="py-3 px-3 text-right">
                           <div className="flex items-center justify-end gap-1.5">
-                            {plan.status === 'Scheduled' && slittingNavigationHandler && (
+                            {(plan.status === 'Scheduled' || plan.status === 'In-Progress') && slittingNavigationHandler && (
                               <button
                                 type="button"
                                 onClick={() => slittingNavigationHandler(plan)}
@@ -1196,6 +1265,11 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
             </div>
 
             <form onSubmit={handleSavePlan} className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs">
+              {planModalError && (
+                <div className="bg-rose-50 border border-rose-300 text-rose-800 px-3 py-2 rounded-lg text-xs font-extrabold">
+                  {planModalError}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 uppercase mb-1">Product Item:</label>
@@ -1952,10 +2026,18 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
                 <input
                   type="password"
                   value={deletePasswordInput}
-                  onChange={(e) => setDeletePasswordInput(e.target.value)}
+                  onChange={(e) => {
+                    setDeletePasswordInput(e.target.value);
+                    setDeleteError(null);
+                  }}
                   placeholder="Enter admin password"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-rose-500"
                 />
+                {deleteError && (
+                  <p className="text-xs font-extrabold text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg">
+                    {deleteError}
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center justify-end gap-3">
@@ -1964,6 +2046,7 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
                   onClick={() => {
                     setPlanToDeleteId(null);
                     setDeletePasswordInput('');
+                    setDeleteError(null);
                   }}
                   className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
                 >
@@ -2002,10 +2085,18 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
               <input
                 type="password"
                 value={deleteAllPasswordInput}
-                onChange={(e) => setDeleteAllPasswordInput(e.target.value)}
+                onChange={(e) => {
+                  setDeleteAllPasswordInput(e.target.value);
+                  setDeleteAllError(null);
+                }}
                 placeholder="Enter admin password"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-rose-500"
               />
+              {deleteAllError && (
+                <p className="text-xs font-extrabold text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg">
+                  {deleteAllError}
+                </p>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-3">
@@ -2014,6 +2105,7 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
                 onClick={() => {
                   setIsDeleteAllModalOpen(false);
                   setDeleteAllPasswordInput('');
+                  setDeleteAllError(null);
                 }}
                 className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
               >
@@ -2026,6 +2118,38 @@ export const PlanningDeskView: React.FC<PlanningDeskViewProps> = ({
               >
                 <Trash2 className="w-4 h-4" />
                 <span>Yes, Delete All ({productionPlans.length}) Plans</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Re-open Plan Confirm Modal */}
+      {planToReopenId && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-md w-full shadow-2xl border border-slate-200">
+            <div className="flex items-center gap-3 text-amber-600 mb-3">
+              <Clock className="w-6 h-6" />
+              <h3 className="text-base font-extrabold text-slate-900 m-0">Re-open Completed Plan?</h3>
+            </div>
+            <p className="text-xs text-slate-600 mb-5 leading-relaxed">
+              Plan <strong>[{planToReopenId}]</strong> is currently marked <strong>Completed</strong>. Re-opening it will move it back to <strong>In-Progress</strong> and display it in the Slitting Desk queue.
+            </p>
+            <div className="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setPlanToReopenId(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmReopenPlan}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 shadow-sm"
+              >
+                <Clock className="w-4 h-4" />
+                <span>Yes, Re-open Plan</span>
               </button>
             </div>
           </div>

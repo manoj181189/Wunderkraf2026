@@ -4799,9 +4799,9 @@ ${formLines.join('\n')}
                   Active {selectedDeptForWorker} Workers:
                 </label>
                 <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-                  {(deptWorkersState[selectedDeptForWorker] || []).map((workerName) => (
+                  {(deptWorkersState[selectedDeptForWorker] || []).map((workerName, idx) => (
                     <span
-                      key={workerName}
+                      key={`${workerName}-${idx}`}
                       className="text-[11px] font-extrabold bg-white border border-slate-200 px-2 py-1 rounded-lg text-slate-800 flex items-center gap-1 shadow-2xs"
                     >
                       {workerName}

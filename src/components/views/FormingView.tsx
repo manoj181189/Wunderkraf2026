@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowLeft, Cog, Play, Pause, Square, Zap, Undo2, XCircle, Check, Layers, AlertCircle, Box, Wrench, Search, ShieldCheck, CheckCircle2, AlertTriangle, RotateCcw, Calendar, Clock, Filter, ArrowUp, ArrowDown, ArrowUpDown, FileSpreadsheet, ChevronUp, ChevronDown } from 'lucide-react';
+import { ArrowLeft, Cog, Play, Pause, Square, Zap, Undo2, XCircle, Check, X, Pencil, Layers, AlertCircle, Box, Wrench, Search, ShieldCheck, CheckCircle2, AlertTriangle, RotateCcw, Calendar, Clock, Filter, ArrowUp, ArrowDown, ArrowUpDown, FileSpreadsheet, ChevronUp, ChevronDown } from 'lucide-react';
 import { FactoryState, Job, ProductType, RunningBatch, OperatorRunSlice, LogEntry, ShiftHandoverRecord } from '../../types';
 import { PRODUCTS, DEPT_WORKERS, MACHINES, DEFAULT_PCS_PER_KG_MAP } from '../../lib/constants';
 import { getCurrentExpectedShift, getJobAllReels, getJobAllGsms, getJobReelsSummary, getJobPlannedLayers, calculateCratePieces, calculateDeskBalance } from '../../lib/utils';
@@ -33,10 +33,10 @@ export const FormingView: React.FC<FormingViewProps> = ({
 }) => {
   const { jobs, shiftConfig } = state;
   const formFloorWorkers = (state.floorWorkers || []).filter(w => w.department === 'Forming');
-  const formOperators = formFloorWorkers.filter(w => w.role === 'OPERATOR').map(w => w.name);
+  const formOperators = Array.from(new Set(formFloorWorkers.filter(w => w.role === 'OPERATOR').map(w => w.name)));
   const formWorkers = formOperators.length > 0
     ? formOperators
-    : (state.deptWorkers?.['Forming'] || DEPT_WORKERS['Forming'] || ['Operator']);
+    : Array.from(new Set(state.deptWorkers?.['Forming'] || DEPT_WORKERS['Forming'] || ['Operator']));
 
   const currentSupervisor = currentUser?.username || 'forming_supervisor';
 
@@ -59,6 +59,7 @@ export const FormingView: React.FC<FormingViewProps> = ({
   const [scrapPcs, setScrapPcs] = useState('0');
   const [scrapKg, setScrapKg] = useState('0');
   const [selectedActiveBatchId, setSelectedActiveBatchId] = useState('');
+  const [tableTab, setTableTab] = useState<'ACTIVE' | 'COMPLETED' | 'ALL'>('ACTIVE');
   const [tableSearch, setTableSearch] = useState('');
   const [sortColumn, setSortColumn] = useState<string>('id');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
@@ -104,9 +105,84 @@ export const FormingView: React.FC<FormingViewProps> = ({
 
   const [isCancelConfirmOpen, setIsCancelConfirmOpen] = useState(false);
 
-  // Pending queue of cut crates
+  const [toastBanner, setToastBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const showToast = (type: 'success' | 'error', text: string) => {
+    setToastBanner({ type, text });
+    setTimeout(() => {
+      setToastBanner((prev) => (prev?.text === text ? null : prev));
+    }, 6000);
+  };
+
+  // Edit Completed Forming Entry Modal State
+  const [editingCompletedJob, setEditingCompletedJob] = useState<Job | null>(null);
+  const [editAvailFormCrates, setEditAvailFormCrates] = useState('');
+  const [editTotalFormedPieces, setEditTotalFormedPieces] = useState('');
+  const [editFormScrapPcs, setEditFormScrapPcs] = useState('');
+  const [editFormRemark, setEditFormRemark] = useState('');
+
+  const handleOpenEditFormingJob = (job: Job) => {
+    setEditingCompletedJob(job);
+    setEditAvailFormCrates(String(job.availableFormingCrates ?? 0));
+    setEditTotalFormedPieces(String(job.totalFormedPieces ?? 0));
+    setEditFormScrapPcs(String(job.formingScrapPcs ?? job.formingRejectedPcs ?? 0));
+    setEditFormRemark(job.customRemark || '');
+  };
+
+  const handleSaveEditedFormingJob = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCompletedJob) return;
+
+    const newCrates = Math.max(0, parseFloat(editAvailFormCrates) || 0);
+    const newFormedPcs = Math.max(0, parseInt(editTotalFormedPieces, 10) || 0);
+    const newScrapPcs = Math.max(0, parseInt(editFormScrapPcs, 10) || 0);
+    const newRemark = editFormRemark.trim();
+
+    const updatedJobs = jobs.map((j) => {
+      if (j.id !== editingCompletedJob.id) return j;
+      return {
+        ...j,
+        availableFormingCrates: newCrates,
+        isReadyForQcInspection: newCrates > 0 ? true : j.isReadyForQcInspection,
+        totalFormedPieces: newFormedPcs,
+        formingScrapPcs: newScrapPcs,
+        formingRejectedPcs: newScrapPcs,
+        customRemark: newRemark || j.customRemark
+      };
+    });
+
+    const now = new Date();
+    const auditLog: LogEntry = {
+      jobId: editingCompletedJob.id,
+      product: editingCompletedJob.product,
+      stage: 'Forming',
+      machine: 'FORM-EDIT',
+      shift,
+      action: `✏️ Completed Forming Entry Edited: Avail QC Crates=${newCrates}, Formed 3D Pcs=${newFormedPcs.toLocaleString()}, Scrap=${newScrapPcs} Pcs | By ${currentSupervisor}`,
+      worker: currentSupervisor,
+      user: currentSupervisor,
+      rawDate: now.toISOString().split('T')[0],
+      timestamp: now.toLocaleString()
+    };
+
+    onSaveState({
+      ...state,
+      jobs: updatedJobs,
+      logs: [...(state.logs || []), auditLog]
+    });
+
+    setEditingCompletedJob(null);
+    showToast('success', `✅ Forming Entry Updated for Job [${editingCompletedJob.id}]!`);
+  };
+
+  // Pending queue of cut crates ready for Forming
   let pendingCutJobs = jobs.filter((j) => {
     const cutCrates = Number(j.availableCuttingCrates) || 0;
+    if (j.availableCuttingCrates !== undefined) {
+      return cutCrates > 0;
+    }
+    if (j.stage === 'QC' || j.stage === 'Packing' || j.stage === 'Dispatched') {
+      return false;
+    }
     const cutBatches = (j.runningBatches || []).filter(
       (b) => b.stage === 'Cutting' || b.machine?.startsWith('Cutting')
     );
@@ -116,8 +192,7 @@ export const FormingView: React.FC<FormingViewProps> = ({
     );
     const totalFormIssued = formBatches.reduce((sum, b) => sum + (Number(b.issuedQty) || 0), 0);
     const unformedCrates = Math.max(0, totalCutProduced - totalFormIssued);
-
-    return cutCrates > 0 || unformedCrates > 0 || ((Number(j.totalCutPieces) || 0) > 0 && j.stage === 'Cutting') || j.stage === 'Forming';
+    return unformedCrates > 0;
   });
   if (filterProduct) {
     pendingCutJobs = pendingCutJobs.filter((j) => j.product === filterProduct);
@@ -248,30 +323,31 @@ export const FormingView: React.FC<FormingViewProps> = ({
   const handleStartOrTopup = (e: React.FormEvent) => {
     e.preventDefault();
     if (!operatorName.trim()) {
-      alert('⚠️ Mandatory: Forming Operator Name is required!');
+      showToast('error', '⚠️ Mandatory: Forming Operator Name is required!');
       return;
     }
     if (!selectedPendingJobId) {
-      alert('Please select a Cut Crates Job from queue!');
+      showToast('error', '⚠️ Please select a Cut Crates Job from queue!');
       return;
     }
     const cratesCount = parseInt(issueCratesQty, 10) || 0;
     if (cratesCount <= 0) {
-      alert('Please enter valid crates quantity to issue!');
+      showToast('error', '⚠️ Please enter valid crates quantity to issue!');
       return;
     }
 
     const job = jobs.find((j) => j.id === selectedPendingJobId);
     if (!job || (job.availableCuttingCrates || 0) < cratesCount) {
-      alert(`Insufficient cut crates! Available: ${job?.availableCuttingCrates || 0}`);
+      showToast('error', `⚠️ Insufficient cut crates! Available: ${job?.availableCuttingCrates || 0}`);
       return;
     }
 
     // Check if machine is running another job
     const activeRunning = activeBatches.find((b) => b.batch.status === 'Running');
     if (activeRunning && activeRunning.job.id !== job.id) {
-      alert(
-        `⚠️ MACHINE BUSY WITH DIFFERENT JOB!\nMachine [${selectedMachine}] is currently running Job [${activeRunning.job.id}].\nYou cannot start a new Job [${job.id}] until the active job is Finished or Placed on Hold.`
+      showToast(
+        'error',
+        `⚠️ MACHINE BUSY: [${selectedMachine}] is currently running Job [${activeRunning.job.id}]. Finish or Hold it before starting Job [${job.id}].`
       );
       return;
     }
@@ -538,7 +614,7 @@ export const FormingView: React.FC<FormingViewProps> = ({
     }
 
     if (activeCuttingBatchId && remDeduct > 0 && remWipDeduct > 0 && (Number(job.availableCuttingCrates) || 0) < cratesCount) {
-      alert(`⚠️ Insufficient crates in selected Cutting Operator Lot! Available remaining: ${cratesCount - Math.min(remDeduct, remWipDeduct)}, Requested: ${cratesCount}`);
+      showToast('error', `⚠️ Insufficient crates in selected Cutting Lot! Remaining: ${cratesCount - Math.min(remDeduct, remWipDeduct)}, Requested: ${cratesCount}`);
       return;
     }
 
@@ -598,7 +674,7 @@ export const FormingView: React.FC<FormingViewProps> = ({
         };
       });
       logMessage = `Forming Top-up on ${selectedMachine} (+${cratesCount} Crates = +${issuedInputPieces.toLocaleString()} Net Blanks Added from Lot ${activeCuttingBatchId || 'Cut'} by ${selectedCuttingLotWorker || 'Operator'})`;
-      alert(`✅ Top-up Successful! Added ${cratesCount} more crates (+${issuedInputPieces.toLocaleString()} Net Blanks @ ${netCutPcsPerCrate.toLocaleString()} pcs/crate) to running Job ${job.id} on ${selectedMachine}.`);
+      showToast('success', `✅ Top-up Successful! Added ${cratesCount} crates (${issuedInputPieces.toLocaleString()} Blanks) to Job ${job.id} on ${selectedMachine}.`);
     } else {
       // Fresh batch
       const master = getNumberingMaster(state.seriesConfig);
@@ -625,8 +701,10 @@ export const FormingView: React.FC<FormingViewProps> = ({
       };
       updatedJobs = jobs.map((j) => {
         if (j.id !== job.id) return j;
+        const preserveLaterStage = j.stage === 'QC' || j.stage === 'Packing' || j.stage === 'Dispatched';
         return {
           ...j,
+          stage: preserveLaterStage ? j.stage : 'Forming',
           tracedLots: { ...(j.tracedLots || {}), Forming: batchId, Cutting: activeCuttingBatchId || j.tracedLots?.Cutting },
           availableCuttingCrates: Math.max(0, (j.availableCuttingCrates || 0) - cratesCount),
           runningBatches: [...modifiedCuttingBatches, newBatch]
@@ -634,7 +712,7 @@ export const FormingView: React.FC<FormingViewProps> = ({
       });
       logMessage = `Started Forming on ${selectedMachine} (${cratesCount} Crates = ${issuedInputPieces.toLocaleString()} Net Blanks Issued from ${selectedCuttingLotWorker ? `${selectedCuttingLotWorker}'s Cut Lot` : 'Cut Queue'} @ ${netCutPcsPerCrate.toLocaleString()} pcs/crate) | Op: ${operatorName.toUpperCase()} | Sup: ${currentSupervisor}`;
       setSelectedActiveBatchId(batchId);
-      alert(`✅ Forming Job ${job.id} Loaded on ${selectedMachine} (${cratesCount} Crates = ${issuedInputPieces.toLocaleString()} Net Blanks @ ${netCutPcsPerCrate.toLocaleString()} pcs/crate)!`);
+      showToast('success', `✅ Forming Job ${job.id} Loaded on ${selectedMachine} (${cratesCount} Crates = ${issuedInputPieces.toLocaleString()} Net Blanks)!`);
     }
 
     const newLog = {
@@ -674,7 +752,7 @@ export const FormingView: React.FC<FormingViewProps> = ({
     if (!activeBatchObj) return;
     const qty = parseFloat(forwardQtyInput) || 0;
     if (qty <= 0) {
-      alert('Please enter a valid crates quantity to forward!');
+      showToast('error', '⚠️ Please enter a valid crates quantity to forward!');
       return;
     }
 
@@ -733,14 +811,14 @@ export const FormingView: React.FC<FormingViewProps> = ({
 
     setIsForwardModalOpen(false);
     setForwardQtyInput('');
-    alert(`✅ Forwarded ${qty} Formed Crates (= ${(forwardedFormedPcs ?? 0).toLocaleString()} 3D Pieces) to QC Inspection Desk! Machine remains RUNNING.`);
+    showToast('success', `✅ Forwarded ${qty} Formed Crates (${(forwardedFormedPcs ?? 0).toLocaleString()} 3D Pcs) to QC Desk!`);
   };
 
   const handleConfirmQuickUnissue = () => {
     if (!activeBatchObj) return;
     const qty = parseInt(unissueQtyInput, 10) || 0;
     if (qty <= 0) {
-      alert('Please enter a valid quantity of crates to return!');
+      showToast('error', '⚠️ Please enter a valid quantity of crates to return!');
       return;
     }
     const { job, batch } = activeBatchObj;
@@ -757,7 +835,7 @@ export const FormingView: React.FC<FormingViewProps> = ({
     const remainingCrates = Math.max(0, Math.floor(remainingPieces / stdCutPcs));
 
     if (qty > remainingCrates) {
-      alert(`Cannot un-issue more than the actual unused crates (${remainingCrates}) remaining at the machine! (Used/Produced: ${producedPieces.toLocaleString()} Pcs)`);
+      showToast('error', `⚠️ Cannot un-issue more than unused crates (${remainingCrates}) at machine (Used: ${producedPieces.toLocaleString()} Pcs).`);
       return;
     }
 
@@ -914,7 +992,7 @@ export const FormingView: React.FC<FormingViewProps> = ({
     if (remaining === 0) {
       setSelectedActiveBatchId('');
     }
-    alert(`✅ Returned ${qty} Cut Crates back to Cutting Stock!`);
+    showToast('success', `✅ Returned ${qty} Cut Crates back to Cutting Stock!`);
   };
 
   const handleConfirmShiftHandover = (handoverData: {
@@ -945,7 +1023,10 @@ export const FormingView: React.FC<FormingViewProps> = ({
     const totalConsumedPieces = prevProducedPieces + netProducedPiecesSlice + prevScrapPieces + scrapPcsSlice;
 
     if (totalConsumedPieces > totalInputPieces + 100) {
-      alert(`❌ Shift Handover Blocked (हैंडओवर रोका गया):\n\nYour total reported output in this shift (OK Pieces: ${netProducedPiecesSlice.toLocaleString()} + Scrap/Defect Pieces: ${scrapPcsSlice.toLocaleString()}) plus previous shifts' output exceeds the total cutting input pieces (${totalInputPieces.toLocaleString()}) by ${(totalConsumedPieces - totalInputPieces).toLocaleString()} pieces!\n\nकृपया कुल ओके पीसेज या स्क्रैप पीस की प्रविष्टि जांचें। ओके + रिजेक्ट क्वांटिटी कभी भी कटिंग इनपुट से ज्यादा नहीं होनी चाहिए।`);
+      showToast(
+        'error',
+        `❌ Shift Handover Blocked: OK (${netProducedPiecesSlice.toLocaleString()}) + Defect (${scrapPcsSlice.toLocaleString()}) + Prior exceeds cutting input (${totalInputPieces.toLocaleString()} Pcs) by ${(totalConsumedPieces - totalInputPieces).toLocaleString()} pcs!`
+      );
       return;
     }
 
@@ -1051,7 +1132,7 @@ export const FormingView: React.FC<FormingViewProps> = ({
     if (handoverData.helpers && handoverData.helpers.length > 0) setAssignedHelpers(handoverData.helpers);
     setShift(handoverData.nextShift as 'DAY' | 'NIGHT');
     setIsShiftHandoverModalOpen(false);
-    alert(`✅ Shift Handover Complete! Ongoing batch transferred from ${batch.worker} to ${handoverData.relievedByOperator} without stopping. ${handoverData.sliceProducedQty} Formed Crates locked to ${batch.worker}.`);
+    showToast('success', `✅ Shift Handover Complete! ${batch.worker} -> ${handoverData.relievedByOperator} (${handoverData.sliceProducedQty} Formed Crates locked).`);
   };
 
 
@@ -1145,14 +1226,20 @@ export const FormingView: React.FC<FormingViewProps> = ({
       deptWorkers: registeredDepts,
       logs: crewLog ? [crewLog, ...(state.logs || [])] : (state.logs || [])
     });
-    alert('Crew assigned successfully!');
+    showToast('success', `✅ Crew assigned on ${selectedMachine}!`);
     setIsCrewModalOpen(false);
   };
 
   const handleResume = () => {
-    if (!activeBatchObj) return alert('Select batch to resume!');
+    if (!activeBatchObj) {
+      showToast('error', '⚠️ Select an active or held batch to resume!');
+      return;
+    }
     const { job, batch } = activeBatchObj;
-    if (batch.status === 'Running') return alert('Batch is already running.');
+    if (batch.status === 'Running') {
+      showToast('error', `ℹ️ Job [${job.id}] is already running on ${selectedMachine}.`);
+      return;
+    }
 
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const nowIso = new Date().toISOString();
@@ -1205,17 +1292,20 @@ export const FormingView: React.FC<FormingViewProps> = ({
       logs: [...state.logs, newLog]
     });
 
-    alert(`▶️ Job [${job.id}] resumed to RUNNING on ${selectedMachine}!`);
+    showToast('success', `▶️ Job [${job.id}] resumed to RUNNING on ${selectedMachine}!`);
   };
 
   const handleFinish = () => {
-    if (!activeBatchObj) return alert('Select batch to finish!');
+    if (!activeBatchObj) {
+      showToast('error', '⚠️ Select an active forming batch to finish!');
+      return;
+    }
     const cratesDone = parseFloat(outputCrates) || 0;
     const looseDone = parseInt(loosePiecesInput, 10) || 0;
     const scrapPcsVal = parseInt(scrapPcs, 10) || 0;
 
     if (cratesDone <= 0 && looseDone <= 0) {
-      alert('⚠️ Cannot finish run: Please enter Actual Formed Crates or Loose Pieces produced!');
+      showToast('error', '⚠️ Cannot finish run: Please enter Actual Formed Crates or Loose Pieces produced!');
       return;
     }
 
@@ -1235,7 +1325,10 @@ export const FormingView: React.FC<FormingViewProps> = ({
     const totalConsumedPieces = cumulativeOutputPieces + cumulativeScrapPieces;
 
     if (totalConsumedPieces > totalInputPieces + 100) {
-      alert(`❌ Submission Blocked (जमा करने से रोका गया):\n\nYour total reported output (OK Pieces: ${cumulativeOutputPieces.toLocaleString()} + Scrap/Defect Pieces: ${cumulativeScrapPieces.toLocaleString()} = ${totalConsumedPieces.toLocaleString()} Pcs) exceeds the total cutting input pieces (${totalInputPieces.toLocaleString()}) by ${(totalConsumedPieces - totalInputPieces).toLocaleString()} pieces!\n\nकृपया कुल ओके पीसेज या स्क्रैप पीस की प्रविष्टि जांचें। ओके + रिजेक्ट क्वांटिटी कभी भी कटिंग इनपुट से ज्यादा नहीं होनी चाहिए।`);
+      showToast(
+        'error',
+        `❌ Submission Blocked: Total output (${cumulativeOutputPieces.toLocaleString()} OK + ${cumulativeScrapPieces.toLocaleString()} Scrap = ${totalConsumedPieces.toLocaleString()}) exceeds cutting input (${totalInputPieces.toLocaleString()} Pcs)!`
+      );
       return;
     }
 
@@ -1343,13 +1436,22 @@ export const FormingView: React.FC<FormingViewProps> = ({
       // Balance remaining flat blanks that were not formed or rejected (Auto-Adjustment)
       const adjustmentPcs = finalInputPieces - totalConsumedPieces;
 
+      const hasOtherFormingOrCuttingRunning = updatedBatches.some(
+        (b) =>
+          b.batchId !== batch.batchId &&
+          (b.stage === 'Forming' || b.stage === 'Cutting' || b.machine?.startsWith('Forming') || b.machine?.startsWith('Cutting')) &&
+          (b.status === 'Running' || b.status === 'Held')
+      );
+      const isAllFormingComplete = cappedCutCrates <= 0 && !hasOtherFormingOrCuttingRunning && (j.availableRolls || 0) <= 0;
+      const preserveDownstreamStage = j.stage === 'Packing' || j.stage === 'Dispatched';
+
       return {
         ...j,
         pcsPerCrateForming: effectiveFormPcs,
         availableCuttingCrates: cappedCutCrates,
         availableFormingCrates: (j.availableFormingCrates || 0) + cratesDone,
         isReadyForQcInspection: true,
-        stage: cappedCutCrates <= 0 ? 'QC' : j.stage,
+        stage: preserveDownstreamStage ? j.stage : (isAllFormingComplete ? 'QC' : 'Forming'),
         totalFormedPieces: (j.totalFormedPieces || 0) + totalFormedPcs,
         formingLoosePcs: (j.formingLoosePcs || 0) + looseDone,
         formingScrapPcs: (j.formingScrapPcs || 0) + finalScrapPcs,
@@ -1465,9 +1567,9 @@ export const FormingView: React.FC<FormingViewProps> = ({
 
     let returnMsg = '';
     if (unusedCrates > 0) {
-      returnMsg = `\n• ↩️ Returned ${unusedCrates} Unused Cutting Crates automatically back to Cutting Stock!`;
+      returnMsg = ` | ↩️ ${unusedCrates} unused crates returned to Cutting Stock`;
     }
-    alert(`✅ Forming Run Finished!\n• Output: ${cratesDone} Crates (${totalFormedPcs.toLocaleString()} 3D Pieces)${returnMsg}\n• Rejection/Scrap: ${finalScrapPcs.toLocaleString()} Pcs.`);
+    showToast('success', `✅ Forming Run Finished! ${cratesDone} Crates (${totalFormedPcs.toLocaleString()} 3D Pcs) | Scrap: ${finalScrapPcs.toLocaleString()} Pcs${returnMsg}.`);
     
     setOutputCrates('');
     setLoosePiecesInput('0');
@@ -1631,7 +1733,7 @@ export const FormingView: React.FC<FormingViewProps> = ({
 
     setIsCancelConfirmOpen(false);
     setSelectedActiveBatchId('');
-    alert('✅ Forming run cancelled and cut crates restored.');
+    showToast('success', '✅ Forming run cancelled and cut crates restored.');
   };
 
   return (
@@ -1659,6 +1761,19 @@ export const FormingView: React.FC<FormingViewProps> = ({
           </div>
         </div>
       </div>
+
+      {toastBanner && (
+        <div className={`px-4 py-3 rounded-xl text-xs font-extrabold flex items-center justify-between shadow-sm border ${
+          toastBanner.type === 'error'
+            ? 'bg-rose-50 border-rose-300 text-rose-800'
+            : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+        }`}>
+          <span>{toastBanner.text}</span>
+          <button type="button" onClick={() => setToastBanner(null)} className="underline text-[11px] cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* ========================================================================= */}
       {/* VISUAL WORKSTATION FLOOR SELECTOR */}
@@ -2179,7 +2294,7 @@ export const FormingView: React.FC<FormingViewProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-1">
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -2252,6 +2367,14 @@ export const FormingView: React.FC<FormingViewProps> = ({
                   className="py-2.5 bg-[#2f855a] hover:bg-[#276749] text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1 cursor-pointer shadow-xs"
                 >
                   <Square className="w-3.5 h-3.5" /> Finish Run
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsCancelConfirmOpen(true)}
+                  className="py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1 cursor-pointer shadow-xs"
+                  title="Cancel active forming run and return cut crates"
+                >
+                  <XCircle className="w-3.5 h-3.5" /> Cancel Run
                 </button>
               </div>
             </div>
@@ -2722,7 +2845,18 @@ export const FormingView: React.FC<FormingViewProps> = ({
           const entryTime = latestLog?.startTime || (latestLog?.timestamp ? latestLog.timestamp.split(',')[1]?.trim() : '');
           const paperBrand = j.paperBrand || 'ITC';
           const remark = j.customRemark || 'Standard';
-          const stock = j.availableFormingCrates || 0;
+          const stock = (j.availableFormingCrates || 0) + (j.availableForQcCrates || 0);
+          const hasActiveForming = formBatches.some((b) => b.status === 'Running' || b.status === 'Held');
+          const availCutCrates = Number(j.availableCuttingCrates) || 0;
+          const isPastFormingStage = j.stage === 'QC' || j.stage === 'Packing' || j.stage === 'Dispatched';
+          const isActiveInForming =
+            hasActiveForming ||
+            availCutCrates > 0 ||
+            (!isPastFormingStage && j.stage === 'Forming');
+          const isCompletedInForming =
+            !hasActiveForming &&
+            availCutCrates <= 0 &&
+            (isPastFormingStage || formBatches.length > 0 || stock > 0 || (j.totalFormedPieces || 0) > 0);
 
           // Status representation
           let statusText = j.stage || '';
@@ -2750,11 +2884,23 @@ export const FormingView: React.FC<FormingViewProps> = ({
             statusText,
             formStageLedger,
             formBatches,
+            isActiveInForming,
+            isCompletedInForming
           };
         });
 
-        // 1. Global Filter
+        const activeCount = processedJobs.filter((item) => item.isActiveInForming).length;
+        const completedCount = processedJobs.filter((item) => item.isCompletedInForming).length;
+
+        // 0. Stage Queue Tab Filter
         let filtered = processedJobs;
+        if (tableTab === 'ACTIVE') {
+          filtered = filtered.filter((item) => item.isActiveInForming);
+        } else if (tableTab === 'COMPLETED') {
+          filtered = filtered.filter((item) => item.isCompletedInForming);
+        }
+
+        // 1. Global Filter
         if (tableSearch.trim()) {
           const q = tableSearch.toLowerCase();
           filtered = filtered.filter((item) => {
@@ -2856,6 +3002,41 @@ export const FormingView: React.FC<FormingViewProps> = ({
                 <p className="text-xs text-slate-500 m-0">
                   Reel number, GSM, and forward traceability status for each forming job ID
                 </p>
+                <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => setTableTab('ACTIVE')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      tableTab === 'ACTIVE'
+                        ? 'bg-teal-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    ⚡ Active Queue ({activeCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTableTab('COMPLETED')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      tableTab === 'COMPLETED'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    ✅ Completed / Edit ({completedCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTableTab('ALL')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      tableTab === 'ALL'
+                        ? 'bg-slate-800 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    All ({processedJobs.length})
+                  </button>
+                </div>
               </div>
               <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
                 <button
@@ -3142,21 +3323,43 @@ export const FormingView: React.FC<FormingViewProps> = ({
                           )}
                         </td>
                         <td className="p-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setGenealogyModalJob(j);
-                            }}
-                            className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-[11px] transition shadow-xs inline-flex items-center gap-1 cursor-pointer"
-                            title="Track Lot & Shift-wise Genealogy History (ऑपरेटर एवं शिफ्ट वार सम्पूर्ण विवरण)"
-                          >
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>Track Lot</span>
-                          </button>
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setGenealogyModalJob(j);
+                              }}
+                              className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-[11px] transition shadow-xs inline-flex items-center gap-1 cursor-pointer"
+                              title="Track Lot & Shift-wise Genealogy History (ऑपरेटर एवं शिफ्ट वार सम्पूर्ण विवरण)"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span>Track Lot</span>
+                            </button>
+                            {item.isCompletedInForming && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditFormingJob(j)}
+                                className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg font-bold text-[11px] transition inline-flex items-center gap-1 cursor-pointer"
+                                title="Edit Completed Forming Entry"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
                   })}
+                  {filtered.length === 0 && (
+                    <tr>
+                      <td colSpan={11} className="p-8 text-center text-slate-400 font-bold text-xs">
+                        {tableTab === 'ACTIVE'
+                          ? 'No active jobs in Forming queue right now. Completed jobs are under the "✅ Completed / Edit" tab.'
+                          : 'No jobs match the selected tab or search filter.'}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -3555,6 +3758,95 @@ export const FormingView: React.FC<FormingViewProps> = ({
           initialScrapQty={parseFloat(scrapPcs) || undefined}
           onConfirmHandover={handleConfirmShiftHandover}
         />
+      )}
+
+      {/* Edit Completed Forming Entry Modal */}
+      {editingCompletedJob && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditedFormingJob}
+            className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200 animate-in fade-in duration-150"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Pencil className="w-5 h-5 text-amber-600" />
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 m-0">Edit Completed Forming Entry</h3>
+                  <p className="text-[11px] text-slate-500 m-0">
+                    Job #{editingCompletedJob.id} ({editingCompletedJob.product})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingCompletedJob(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Avail. Formed Crates (QC Queue)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  value={editAvailFormCrates}
+                  onChange={(e) => setEditAvailFormCrates(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Total Formed 3D Pieces</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editTotalFormedPieces}
+                  onChange={(e) => setEditTotalFormedPieces(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block font-bold text-slate-700 mb-1">Forming Scrap / Rejected (Pcs)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editFormScrapPcs}
+                  onChange={(e) => setEditFormScrapPcs(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block font-bold text-slate-700 mb-1">Remark / Lot Note</label>
+                <input
+                  type="text"
+                  value={editFormRemark}
+                  onChange={(e) => setEditFormRemark(e.target.value)}
+                  placeholder="Optional correction note..."
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setEditingCompletedJob(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-extrabold shadow-xs cursor-pointer flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" /> Save Changes
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

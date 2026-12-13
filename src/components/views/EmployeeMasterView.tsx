@@ -732,7 +732,7 @@ export const EmployeeMasterView: React.FC<EmployeeMasterViewProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredWorkers.map((worker, idx) => (
-                <tr key={worker.id} className="hover:bg-indigo-50/30 transition-colors">
+                <tr key={`${worker.id || worker.name}-${idx}`} className="hover:bg-indigo-50/30 transition-colors">
                   <td className="py-2.5 px-3.5 text-slate-400 font-medium text-[11px]">{idx + 1}</td>
                   
                   <td className="py-2.5 px-3">

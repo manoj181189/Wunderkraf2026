@@ -24,7 +24,9 @@ import {
   Clock,
   Check,
   PlusCircle,
-  Wrench
+  Wrench,
+  Pencil,
+  X
 } from 'lucide-react';
 import { FactoryState, Job, PackJob, ProductType, OperatorRunSlice, LogEntry } from '../../types';
 import { DEPT_WORKERS, MACHINES } from '../../lib/constants';
@@ -56,8 +58,8 @@ export const PackingView: React.FC<PackingViewProps> = ({
 
   const packFloorWorkers = (state.floorWorkers || []).filter(w => w.department === 'Packing');
   const packWorkers = packFloorWorkers.length > 0
-    ? packFloorWorkers.map(w => w.name)
-    : (state.deptWorkers?.['Packing'] || ['Operator']);
+    ? Array.from(new Set(packFloorWorkers.map(w => w.name)))
+    : Array.from(new Set(state.deptWorkers?.['Packing'] || ['Operator']));
   const currentSupervisor = currentUser?.username || 'pack_supervisor';
 
   const [selectedMachine, setSelectedMachine] = useState('Packing-1');
@@ -92,6 +94,66 @@ export const PackingView: React.FC<PackingViewProps> = ({
   // Shift Handover Modal state
   const [isShiftHandoverModalOpen, setIsShiftHandoverModalOpen] = useState(false);
 
+  // Inline Toast Banner state
+  const [toastBanner, setToastBanner] = useState<{ type: 'error' | 'success' | 'info'; message: string } | null>(null);
+  const showToast = (message: string, type: 'error' | 'success' | 'info' = 'info') => {
+    setToastBanner({ type, message });
+    setTimeout(() => {
+      setToastBanner((prev) => (prev?.message === message ? null : prev));
+    }, 5500);
+  };
+
+  // Bottom Section Tab & Completed Order Edit Modal State
+  const [bottomTab, setBottomTab] = useState<'COMPLETED' | 'RUNS'>('COMPLETED');
+  const [editingPackOrder, setEditingPackOrder] = useState<PackJob | null>(null);
+  const [editPackedBoxes, setEditPackedBoxes] = useState('');
+  const [editPackStatus, setEditPackStatus] = useState<PackJob['status']>('Finished Packing');
+
+  const handleOpenEditPackOrder = (pj: PackJob) => {
+    setEditingPackOrder(pj);
+    setEditPackedBoxes(String(pj.packedBoxes || 0));
+    setEditPackStatus(pj.status);
+  };
+
+  const handleSaveEditedPackOrder = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPackOrder) return;
+
+    const newPackedBoxes = Math.max(0, parseInt(editPackedBoxes, 10) || 0);
+    const updatedPackJobs = packJobs.map((pj) => {
+      if (pj.id !== editingPackOrder.id) return pj;
+      return {
+        ...pj,
+        packedBoxes: newPackedBoxes,
+        status: editPackStatus,
+        machine: (editPackStatus === 'Running' || editPackStatus === 'Held') ? pj.machine : undefined
+      };
+    });
+
+    const newLog: LogEntry = {
+      jobId: editingPackOrder.id,
+      product: editingPackOrder.kitType,
+      stage: 'Packing',
+      machine: 'PACK-EDIT',
+      shift,
+      action: `✏️ Packing Order Edited: ${editingPackOrder.customer} (${editingPackOrder.kitType}) -> Packed Boxes: ${newPackedBoxes}, Status: ${editPackStatus} | By ${currentSupervisor}`,
+      worker: currentSupervisor,
+      user: currentSupervisor,
+      rawDate: new Date().toISOString().split('T')[0],
+      timestamp: new Date().toLocaleString()
+    };
+
+    onSaveState({
+      ...state,
+      packJobs: updatedPackJobs,
+      logs: [...(state.logs || []), newLog]
+    });
+
+    const savedId = editingPackOrder.id;
+    setEditingPackOrder(null);
+    showToast(`Updated Packing Order ${savedId}: ${newPackedBoxes} Boxes (${editPackStatus}).`, 'success');
+  };
+
   // Active running or held packing jobs on this machine
   const activePackJobs = packJobs.filter(
     (pj) => pj.machine === selectedMachine && (pj.status === 'Running' || pj.status === 'Held')
@@ -99,17 +161,30 @@ export const PackingView: React.FC<PackingViewProps> = ({
 
   const activeJob = activePackJobs[0];
 
-  // Filter pending queue
+  // Filter pending queue (strictly exclude finished or dispatched orders)
   let pendingOrders = packJobs.filter(
     (pj) =>
       pj.status === 'Pending Queue' ||
       pj.status === 'Partially Packed' ||
-      ((pj.packedBoxes || 0) * pj.pcsPerBox < pj.orderQty && pj.status !== 'Running' && pj.status !== 'Held')
+      ((pj.packedBoxes || 0) * pj.pcsPerBox < pj.orderQty &&
+        pj.status !== 'Running' &&
+        pj.status !== 'Held' &&
+        pj.status !== 'Finished Packing' &&
+        pj.status !== 'Partially Dispatched' &&
+        pj.status !== '100% Dispatched & Closed')
   );
 
   if (filterCust) {
     pendingOrders = pendingOrders.filter((pj) => pj.customer === filterCust);
   }
+
+  const completedPackOrders = packJobs.filter(
+    (pj) =>
+      pj.status === 'Finished Packing' ||
+      pj.status === 'Partially Dispatched' ||
+      pj.status === '100% Dispatched & Closed' ||
+      (pj.packedBoxes || 0) > 0
+  );
 
   const allHistoryRuns = React.useMemo(() => {
     const list: Array<{
@@ -222,17 +297,18 @@ export const PackingView: React.FC<PackingViewProps> = ({
   const handleStartPacking = (e: React.FormEvent) => {
     e.preventDefault();
     if (!packerName.trim()) {
-      alert('⚠️ Mandatory: Packer Name is required!');
+      showToast('Mandatory: Packer Name is required!', 'error');
       return;
     }
     if (!selectedOrderId) {
-      alert('Please select a Customer Packing Order!');
+      showToast('Please select a Customer Packing Order!', 'error');
       return;
     }
 
-    if (activePackJobs.some((pj) => pj.status === 'Running')) {
-      alert(
-        `⚠️ Workstation [${selectedMachine}] is currently RUNNING Order [${activeJob.id}]. Finish or Hold it first!`
+    if (activePackJobs.length > 0 && activeJob) {
+      showToast(
+        `Workstation ${selectedMachine} currently has ${activeJob.status === 'Held' ? 'HELD' : 'RUNNING'} Order [${activeJob.id}]. ${activeJob.status === 'Held' ? 'Resume or Delete & Revert it' : 'Complete or Hold it'} first!`,
+        'error'
       );
       return;
     }
@@ -323,7 +399,7 @@ export const PackingView: React.FC<PackingViewProps> = ({
     setSelectedOrderId('');
     setSelectedCratesToIssue({});
     setSelectedHelpers([]);
-    alert(`✅ Packing Started for Order [${order.id}] on ${selectedMachine}!\nIssued Crates: ${issuedSummaryText}`);
+    showToast(`Packing Started for Order ${order.id} on ${selectedMachine} (${issuedSummaryText}).`, 'success');
   };
 
   // ==========================================
@@ -334,7 +410,7 @@ export const PackingView: React.FC<PackingViewProps> = ({
     const hName = hNameInput.trim().toUpperCase();
     const currentHelpers = activeJob.helpers || [];
     if (currentHelpers.includes(hName)) {
-      alert('⚠️ Helper is already assigned to this workstation!');
+      showToast(`Helper ${hName} is already assigned to this workstation!`, 'error');
       return;
     }
     const updatedHelpers = [...currentHelpers, hName];
@@ -394,7 +470,7 @@ export const PackingView: React.FC<PackingViewProps> = ({
     if (!activeJob) return;
     const totalToAdd = Object.values(addMoreCratesSelection).reduce((sum, c) => sum + (c || 0), 0);
     if (totalToAdd <= 0) {
-      alert('⚠️ Please enter at least 1 crate to issue to this running order!');
+      showToast('Please enter at least 1 crate to issue to this running order!', 'error');
       return;
     }
 
@@ -403,7 +479,7 @@ export const PackingView: React.FC<PackingViewProps> = ({
       if (count > 0) {
         const jObj = state.jobs.find((j) => j.id === jId);
         if (!jObj || (jObj.availableQcCrates || 0) < count) {
-          alert(`⚠️ Insufficient stock for ${jObj?.product || jId}! Available: ${jObj?.availableQcCrates || 0} Crates.`);
+          showToast(`Insufficient stock for ${jObj?.product || jId}! Available: ${jObj?.availableQcCrates || 0} Crates.`, 'error');
           return;
         }
       }
@@ -469,13 +545,7 @@ export const PackingView: React.FC<PackingViewProps> = ({
 
     setIsAddMoreCratesModalOpen(false);
     setAddMoreCratesSelection({});
-    alert(
-      `✅ Crates Successfully Added to Order [${activeJob.id}]!\n\n` +
-      `• Machine: ${selectedMachine}\n` +
-      `• Added: ${summaryText}\n` +
-      `• Total Crates with Order: ${Object.values(mergedIssuedCrates).reduce((a, b) => a + b, 0)} Crates\n\n` +
-      `Machine is running and new crates have been added to the same order.`
-    );
+    showToast(`Added crates (${summaryText}) to running Order ${activeJob.id} on ${selectedMachine}.`, 'success');
   };
 
   // Helper to calculate limiting bottleneck material stock capacity on machine
@@ -544,10 +614,13 @@ export const PackingView: React.FC<PackingViewProps> = ({
   // ACTION: PARTIAL FORWARD TO DISPATCH READY (MACHINE STAYS 100% RUNNING!)
   // =========================================================================
   const handlePartialForwardToDispatch = () => {
-    if (!activeJob) return alert('No active packing order to forward!');
+    if (!activeJob) {
+      showToast('No active packing order to forward!', 'error');
+      return;
+    }
     const addBoxes = parseInt(packedBoxesInput, 10) || 0;
     if (addBoxes <= 0) {
-      alert('⚠️ Please enter the number of packed boxes ready for partial forward (e.g. 5)!');
+      showToast('Please enter the number of packed boxes ready for partial forward (e.g. 5)!', 'error');
       return;
     }
 
@@ -558,16 +631,9 @@ export const PackingView: React.FC<PackingViewProps> = ({
     if (bottleneckCap.bottleneckItem && isFinite(bottleneckCap.maxPossiblePcs)) {
       const newTotalPcs = newTotalBoxes * activeJob.pcsPerBox;
       if (newTotalPcs > bottleneckCap.maxPossiblePcs) {
-        const itemBreakdownText = bottleneckCap.breakdown
-          .map(b => `• ${b.item}: ${b.totalIssuedPcs.toLocaleString()} Pcs ${b.item === bottleneckCap.bottleneckItem ? '(LIMITING BOTTLENECK STOCK!)' : ''}`)
-          .join('\n');
-
-        alert(
-          `⛔ AUDIT BLOCK: QC Stock Exceeded for [${bottleneckCap.bottleneckItem}]!\n\n` +
-          `The entered production (${newTotalPcs.toLocaleString()} Pcs = ${newTotalBoxes} Boxes) exceeds the issued QC stock for limiting component [${bottleneckCap.bottleneckItem}].\n\n` +
-          `Issued Stock Breakdown on Machine:\n${itemBreakdownText}\n\n` +
-          `Maximum Combo Kits possible from issued stock = ${bottleneckCap.maxPossiblePcs.toLocaleString()} Kits (${bottleneckCap.maxPossibleBoxes} Boxes).\n\n` +
-          `Machine packing is BLOCKED at ${bottleneckCap.maxPossiblePcs.toLocaleString()} Pcs because [${bottleneckCap.bottleneckItem}] stock is exhausted. Please issue more [${bottleneckCap.bottleneckItem}] crates from QC Desk to continue!`
+        showToast(
+          `Audit Block: QC Stock exceeded for ${bottleneckCap.bottleneckItem}! Max combo possible: ${bottleneckCap.maxPossibleBoxes} Boxes (${bottleneckCap.maxPossiblePcs.toLocaleString()} Kits). Issue more ${bottleneckCap.bottleneckItem} crates from QC Desk.`,
+          'error'
         );
         return;
       }
@@ -630,13 +696,9 @@ export const PackingView: React.FC<PackingViewProps> = ({
     });
 
     setPackedBoxesInput('');
-    alert(
-      `✅ Success: Forwarded ${addBoxes} Boxes to Dispatch Ready!\n\n• Total Boxes Ready in Dispatch: ${newTotalBoxes} Boxes (${(
-        newTotalBoxes * activeJob.pcsPerBox
-      ).toLocaleString()} Pcs)\n• Machine [${selectedMachine}] remains RUNNING for next boxes.\n• Remaining to pack: ${Math.max(
-        0,
-        activeJob.orderQty - newTotalBoxes * activeJob.pcsPerBox
-      ).toLocaleString()} Pcs`
+    showToast(
+      `Forwarded ${addBoxes} Boxes to Dispatch Ready! Total ready: ${newTotalBoxes} Boxes (${(newTotalBoxes * activeJob.pcsPerBox).toLocaleString()} Pcs). ${selectedMachine} stays RUNNING.`,
+      'success'
     );
   };
 
@@ -646,12 +708,12 @@ export const PackingView: React.FC<PackingViewProps> = ({
   const handleReturnCratesToQc = () => {
     if (!activeJob) return;
     if (!returnJobId) {
-      alert('Please select which Job ID crate to return to QC stock!');
+      showToast('Please select which Job ID crate to return to QC stock!', 'error');
       return;
     }
     const currentIssued = activeJob.issuedCrates?.[returnJobId] || 0;
     if (returnCratesQty <= 0 || returnCratesQty > currentIssued) {
-      alert(`Invalid return quantity. Max issued for ${returnJobId} is ${currentIssued} crates.`);
+      showToast(`Invalid return quantity. Max issued for ${returnJobId} is ${currentIssued} crates.`, 'error');
       return;
     }
 
@@ -706,12 +768,12 @@ export const PackingView: React.FC<PackingViewProps> = ({
       logs: [...state.logs, newLog]
     });
 
+    const returnedId = returnJobId;
+    const returnedQty = returnCratesQty;
     setIsReturnModalOpen(false);
     setReturnJobId('');
     setReturnCratesQty(1);
-    alert(
-      `✅ Success: Returned ${returnCratesQty} Crate(s) of [${returnJobId}] back to QC Stock!\nUpdated QC Stock is now restored.`
-    );
+    showToast(`Returned ${returnedQty} Crate(s) of ${returnedId} back to QC Stock.`, 'success');
   };
 
   // =========================================================================
@@ -774,9 +836,7 @@ export const PackingView: React.FC<PackingViewProps> = ({
 
     setIsCancelRevertModalOpen(false);
     setPackedBoxesInput('');
-    alert(
-      `✅ Run Canceled & Reverted Successfully!\n\nAll ${totalReturned} issued crates have been returned to their respective QC Inventory lots.\nWorkstation [${selectedMachine}] is now IDLE and ready for a new order.`
-    );
+    showToast(`Run Canceled & Reverted! Returned ${totalReturned} crates to QC stock; ${selectedMachine} is now IDLE.`, 'info');
   };
 
   // ==========================================
@@ -818,15 +878,21 @@ export const PackingView: React.FC<PackingViewProps> = ({
 
     setIsHoldModalOpen(false);
     setHoldRemarks('');
-    alert(`⏸️ Station [${selectedMachine}] is now on HOLD.\nReason: ${holdDesc}\nMaintenance team alert recorded.`);
+    showToast(`Station ${selectedMachine} placed on HOLD (${holdDesc}).`, 'info');
   };
 
   // ==========================================
   // ACTION: RESUME RUN
   // ==========================================
   const handleResumePacking = () => {
-    if (!activeJob) return alert('No active packing order to resume!');
-    if (activeJob.status === 'Running') return alert('Order is already running.');
+    if (!activeJob) {
+      showToast('No active packing order to resume!', 'error');
+      return;
+    }
+    if (activeJob.status === 'Running') {
+      showToast('Order is already running.', 'info');
+      return;
+    }
 
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const nowIso = new Date().toISOString();
@@ -877,7 +943,7 @@ export const PackingView: React.FC<PackingViewProps> = ({
       logs: [...state.logs, newLog]
     });
 
-    alert(`▶️ Order [${activeJob.id}] resumed to RUNNING on ${selectedMachine}!`);
+    showToast(`Order ${activeJob.id} resumed to RUNNING on ${selectedMachine}.`, 'success');
   };
 
   // ==========================================
@@ -948,19 +1014,22 @@ export const PackingView: React.FC<PackingViewProps> = ({
     setPackerName(handoverData.relievedByOperator);
     setShift(handoverData.nextShift as any);
     setIsShiftHandoverModalOpen(false);
-    alert(`✅ Shift Handover Complete! Ongoing packing order transferred from ${activeJob.worker || packerName} to ${handoverData.relievedByOperator} without stopping. ${handoverData.sliceProducedQty} Boxes locked to ${activeJob.worker || packerName}.`);
+    showToast(`Shift Handover complete: transferred Order ${activeJob.id} to ${handoverData.relievedByOperator} (${handoverData.sliceProducedQty} Boxes locked).`, 'success');
   };
 
   // ==========================================
   // ACTION: COMPLETE AND FINISH PACKING ORDER
   // ==========================================
   const handleFinishPacking = () => {
-    if (!activeJob) return alert('No active packing order to finish!');
+    if (!activeJob) {
+      showToast('No active packing order to finish!', 'error');
+      return;
+    }
     const addBoxes = parseInt(packedBoxesInput, 10) || 0;
     const newTotalBoxes = (activeJob.packedBoxes || 0) + addBoxes;
 
     if (newTotalBoxes <= 0) {
-      alert('Please enter boxes packed during this session!');
+      showToast('Please enter boxes packed during this session!', 'error');
       return;
     }
 
@@ -969,16 +1038,9 @@ export const PackingView: React.FC<PackingViewProps> = ({
     if (bottleneckCap.bottleneckItem && isFinite(bottleneckCap.maxPossiblePcs)) {
       const newTotalPcs = newTotalBoxes * activeJob.pcsPerBox;
       if (newTotalPcs > bottleneckCap.maxPossiblePcs) {
-        const itemBreakdownText = bottleneckCap.breakdown
-          .map(b => `• ${b.item}: ${b.totalIssuedPcs.toLocaleString()} Pcs ${b.item === bottleneckCap.bottleneckItem ? '(LIMITING BOTTLENECK STOCK!)' : ''}`)
-          .join('\n');
-
-        alert(
-          `⛔ AUDIT BLOCK: QC Stock Exceeded for [${bottleneckCap.bottleneckItem}]!\n\n` +
-          `The entered production (${newTotalPcs.toLocaleString()} Pcs = ${newTotalBoxes} Boxes) exceeds the issued QC stock for limiting component [${bottleneckCap.bottleneckItem}].\n\n` +
-          `Issued Stock Breakdown on Machine:\n${itemBreakdownText}\n\n` +
-          `Maximum Combo Kits possible from issued stock = ${bottleneckCap.maxPossiblePcs.toLocaleString()} Kits (${bottleneckCap.maxPossibleBoxes} Boxes).\n\n` +
-          `Machine packing is BLOCKED at ${bottleneckCap.maxPossiblePcs.toLocaleString()} Pcs because [${bottleneckCap.bottleneckItem}] stock is exhausted. Please issue more [${bottleneckCap.bottleneckItem}] crates from QC Desk to continue!`
+        showToast(
+          `Audit Block: QC Stock exceeded for ${bottleneckCap.bottleneckItem}! Max combo possible: ${bottleneckCap.maxPossibleBoxes} Boxes (${bottleneckCap.maxPossiblePcs.toLocaleString()} Kits). Issue more ${bottleneckCap.bottleneckItem} crates first.`,
+          'error'
         );
         return;
       }
@@ -992,42 +1054,65 @@ export const PackingView: React.FC<PackingViewProps> = ({
     );
     const issuedSummaryText = issuedSummaryList.length > 0 ? issuedSummaryList.join(', ') : 'QC Stock';
 
-    const historyRun = {
+    const historyRun = addBoxes > 0 ? {
       runId: 'PR-' + Math.floor(1000 + Math.random() * 9000),
       machine: selectedMachine,
       shift: activeJob.shift || shift,
       worker: activeJob.worker || packerName,
       helpers: activeJob.helpers || [],
-      boxesPacked: addBoxes > 0 ? addBoxes : activeJob.packedBoxes,
+      boxesPacked: addBoxes,
       startTime: activeJob.startTime || '',
       endTime: stopTime,
       date: new Date().toISOString().split('T')[0],
       issuedRawMaterial: issuedSummaryText,
       issuedCrates: activeJob.issuedCrates
-    };
+    } : null;
 
     let totalReturnedCrates = 0;
-    const updatedJobs = state.jobs.map((j) => {
-      if (isCompleted && activeJob.issuedCrates?.[j.id]) {
-        const qcBatches = (j.runningBatches || []).filter(b => b.stage === 'QC' && b.status === 'Completed');
+    const returnedByJobId: Record<string, number> = {};
+    if (isCompleted && activeJob.issuedCrates) {
+      const totalPcsNeeded = newTotalBoxes * activeJob.pcsPerBox;
+      // Group issued jobs by product so multiple jobs for the same item don't double-count demand
+      const jobsByProduct: Record<string, { job: Job; cratesIssued: number; formCapacity: number }[]> = {};
+      Object.entries(activeJob.issuedCrates).forEach(([jId, cratesIssued]) => {
+        if (!cratesIssued || cratesIssued <= 0) return;
+        const matchedJob = state.jobs.find((j) => j.id === jId);
+        if (!matchedJob) return;
+        const qcBatches = (matchedJob.runningBatches || []).filter((b) => b.stage === 'QC' && b.status === 'Completed');
         const completedQcPieces = qcBatches.reduce((sum, b) => sum + (b.producedPieces || 0), 0);
         const completedQcCrates = qcBatches.reduce((sum, b) => sum + (b.producedQty || 0), 0);
-        
         const formCapacity = completedQcPieces > 0 && completedQcCrates > 0
           ? Math.round(completedQcPieces / completedQcCrates)
-          : (j.pcsPerCrateForming || state.crateCapacityMaster?.[j.product]?.formingPcs || 7000);
+          : (matchedJob.pcsPerCrateForming || state.crateCapacityMaster?.[matchedJob.product]?.formingPcs || 7000);
+        if (!jobsByProduct[matchedJob.product]) jobsByProduct[matchedJob.product] = [];
+        jobsByProduct[matchedJob.product].push({ job: matchedJob, cratesIssued, formCapacity });
+      });
 
-        const totalPcsNeeded = newTotalBoxes * activeJob.pcsPerBox;
-        const cratesIssued = activeJob.issuedCrates[j.id] || 0;
-        const cratesNeeded = Math.ceil(totalPcsNeeded / formCapacity);
-        const unusedCrates = Math.max(0, cratesIssued - cratesNeeded);
-        if (unusedCrates > 0) {
-          totalReturnedCrates += unusedCrates;
-          return {
-            ...j,
-            availableQcCrates: (j.availableQcCrates || 0) + unusedCrates
-          };
+      Object.values(jobsByProduct).forEach((entries) => {
+        const totalCratesIssuedForProd = entries.reduce((sum, e) => sum + e.cratesIssued, 0);
+        const avgCapacity = entries[0]?.formCapacity || 7000;
+        const cratesNeededForProd = Math.ceil(totalPcsNeeded / avgCapacity);
+        let remainingToReturn = Math.max(0, totalCratesIssuedForProd - cratesNeededForProd);
+        // Return excess crates starting from the last issued jobs
+        for (let idx = entries.length - 1; idx >= 0 && remainingToReturn > 0; idx--) {
+          const entry = entries[idx];
+          const ret = Math.min(entry.cratesIssued, remainingToReturn);
+          if (ret > 0) {
+            returnedByJobId[entry.job.id] = ret;
+            remainingToReturn -= ret;
+            totalReturnedCrates += ret;
+          }
         }
+      });
+    }
+
+    const updatedJobs = state.jobs.map((j) => {
+      const unusedCrates = returnedByJobId[j.id] || 0;
+      if (unusedCrates > 0) {
+        return {
+          ...j,
+          availableQcCrates: (j.availableQcCrates || 0) + unusedCrates
+        };
       }
       return j;
     });
@@ -1040,7 +1125,7 @@ export const PackingView: React.FC<PackingViewProps> = ({
         status: isCompleted ? ('Finished Packing' as const) : ('Partially Packed' as const),
         machine: isCompleted ? undefined : selectedMachine,
         endTime: stopTime,
-        historyRuns: [...(pj.historyRuns || []), historyRun]
+        historyRuns: historyRun ? [...(pj.historyRuns || []), historyRun] : (pj.historyRuns || [])
       };
     });
 
@@ -1085,15 +1170,35 @@ export const PackingView: React.FC<PackingViewProps> = ({
     });
 
     setPackedBoxesInput('');
-    alert(
-      `✅ Packing Session Completed!\nTotal Packed for ${activeJob.customer}: ${newTotalBoxes} Boxes (${(
-        newTotalBoxes * activeJob.pcsPerBox
-      ).toLocaleString()} Pcs).\nStatus: ${isCompleted ? 'Finished Packing & Ready for Dispatch' : 'Partially Packed'}.`
+    showToast(
+      `Packing Completed for ${activeJob.customer}: ${newTotalBoxes} Boxes (${(newTotalBoxes * activeJob.pcsPerBox).toLocaleString()} Pcs) — ${isCompleted ? 'Ready for Dispatch' : 'Partially Packed'}.`,
+      'success'
     );
   };
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 shadow-xs mb-6 max-w-5xl mx-auto space-y-6">
+      {toastBanner && (
+        <div
+          className={`sticky top-2 z-40 px-4 py-3 rounded-xl border shadow-md flex items-center justify-between gap-3 text-xs font-extrabold ${
+            toastBanner.type === 'error'
+              ? 'bg-rose-50 border-rose-300 text-rose-800'
+              : toastBanner.type === 'success'
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                : 'bg-blue-50 border-blue-300 text-blue-800'
+          }`}
+        >
+          <span>{toastBanner.message}</span>
+          <button
+            type="button"
+            onClick={() => setToastBanner(null)}
+            className="p-1 rounded hover:bg-black/5 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex items-center justify-between border-b border-slate-100 pb-3 flex-wrap gap-2">
         <button
@@ -1408,8 +1513,8 @@ export const PackingView: React.FC<PackingViewProps> = ({
                   </div>
 
                   {/* Helpers list */}
-                  {activeJob.helpers && activeJob.helpers.map((hName) => (
-                    <div key={hName} className="bg-slate-200 border border-slate-300 text-slate-800 px-2.5 py-1 rounded-lg font-bold flex items-center gap-1.5 shadow-2xs">
+                  {activeJob.helpers && activeJob.helpers.map((hName, hIdx) => (
+                    <div key={`${hName}-${hIdx}`} className="bg-slate-200 border border-slate-300 text-slate-800 px-2.5 py-1 rounded-lg font-bold flex items-center gap-1.5 shadow-2xs">
                       <span>👤 {hName}</span>
                       <button
                         type="button"
@@ -1434,12 +1539,15 @@ export const PackingView: React.FC<PackingViewProps> = ({
                     className="flex-1 px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold outline-none"
                   />
                   <datalist id="crewHelperList">
-                    {packFloorWorkers
-                      .filter(w => w.name !== activeJob.worker && !(activeJob.helpers || []).includes(w.name))
-                      .map(w => (
-                        <option key={w.name} value={w.name} />
-                      ))
-                    }
+                    {Array.from(
+                      new Set(
+                        packFloorWorkers
+                          .map(w => w.name)
+                          .filter(name => name !== activeJob.worker && !(activeJob.helpers || []).includes(name))
+                      )
+                    ).map((wName, idx) => (
+                      <option key={`${wName}-${idx}`} value={wName} />
+                    ))}
                   </datalist>
                   <button
                     type="button"
@@ -1556,7 +1664,7 @@ export const PackingView: React.FC<PackingViewProps> = ({
               {activeJob.status === 'Running' ? (
                 <button
                   type="button"
-                  onClick={() => setIsHoldModalOpen(true)}
+                  onClick={() => onOpenHoldModal(selectedMachine)}
                   className="py-2.5 px-3 bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                 >
                   <Pause className="w-4 h-4" />
@@ -1638,8 +1746,8 @@ export const PackingView: React.FC<PackingViewProps> = ({
                 required
               />
               <datalist id="packWorkerList">
-                {packWorkers.map((w) => (
-                  <option key={w} value={w} />
+                {packWorkers.map((w, idx) => (
+                  <option key={`${w}-${idx}`} value={w} />
                 ))}
               </datalist>
             </div>
@@ -1663,13 +1771,17 @@ export const PackingView: React.FC<PackingViewProps> = ({
               Add Helpers to Workstation Crew:
             </span>
             <div className="flex flex-wrap gap-2 text-xs">
-              {(state.floorWorkers || [])
-                .filter(w => w.name !== packerName)
-                .map((worker) => {
-                  const isChecked = selectedHelpers.includes(worker.name);
+              {Array.from(
+                new Set(
+                  (state.floorWorkers || [])
+                    .map(w => w.name)
+                    .filter(name => name !== packerName)
+                )
+              ).map((workerName, idx) => {
+                  const isChecked = selectedHelpers.includes(workerName);
                   return (
                     <label
-                      key={worker.name}
+                      key={`${workerName}-${idx}`}
                       className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold cursor-pointer transition select-none ${
                         isChecked
                           ? 'bg-purple-200 border-purple-400 text-purple-900'
@@ -1682,13 +1794,13 @@ export const PackingView: React.FC<PackingViewProps> = ({
                         onChange={() => {
                           setSelectedHelpers((prev) =>
                             isChecked
-                              ? prev.filter((h) => h !== worker.name)
-                              : [...prev, worker.name]
+                              ? prev.filter((h) => h !== workerName)
+                              : [...prev, workerName]
                           );
                         }}
                         className="rounded text-purple-600 focus:ring-purple-500 w-3.5 h-3.5"
                       />
-                      <span>{worker.name}</span>
+                      <span>{workerName}</span>
                     </label>
                   );
                 })}
@@ -1708,7 +1820,11 @@ export const PackingView: React.FC<PackingViewProps> = ({
               </label>
               <select
                 value={filterCust}
-                onChange={(e) => setFilterCust(e.target.value)}
+                onChange={(e) => {
+                  setFilterCust(e.target.value);
+                  setSelectedOrderId('');
+                  setSelectedCratesToIssue({});
+                }}
                 className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 outline-none"
               >
                 <option value="">-- ALL CUSTOMERS --</option>
@@ -2429,25 +2545,111 @@ export const PackingView: React.FC<PackingViewProps> = ({
       )}
 
       {/* ======================================================== */}
-      {/* 📊 DAILY PACKING & OPERATOR PERFORMANCE REPORT TABLE */}
+      {/* 📊 COMPLETED PACKING ORDERS / EDIT & SHIFT RUN HISTORY */}
       {/* ======================================================== */}
-      <div className="border-t border-slate-200 pt-6 mt-6">
-        <div className="flex items-center justify-between pb-3 flex-wrap gap-2">
-          <div>
-            <h4 className="text-sm font-extrabold text-[#1a365d] uppercase tracking-wide m-0 flex items-center gap-1.5">
-              <Clock className="w-4 h-4 text-emerald-600" />
-              Daily Packing & Operator Productivity Reports
-            </h4>
-            <p className="text-[11px] text-slate-500 m-0 mt-0.5">
-              Complete historical log of completed runs, team assignments, and box outputs
-            </p>
+      <div className="border-t border-slate-200 pt-6 mt-6 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setBottomTab('COMPLETED')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
+                bottomTab === 'COMPLETED'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-white'
+              }`}
+            >
+              ✅ Completed / Packed Orders & Edit ({completedPackOrders.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setBottomTab('RUNS')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
+                bottomTab === 'RUNS'
+                  ? 'bg-slate-800 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-white'
+              }`}
+            >
+              📊 Packing Shift Sessions ({allHistoryRuns.length})
+            </button>
           </div>
           <span className="text-xs bg-emerald-100 text-emerald-800 font-extrabold px-2.5 py-1 rounded-full">
-            Total Packing Sessions: {allHistoryRuns.length}
+            {bottomTab === 'COMPLETED'
+              ? `Total Orders Tracked: ${completedPackOrders.length}`
+              : `Total Packing Sessions: ${allHistoryRuns.length}`}
           </span>
         </div>
 
-        {allHistoryRuns.length === 0 ? (
+        {bottomTab === 'COMPLETED' ? (
+          completedPackOrders.length === 0 ? (
+            <div className="p-8 text-center bg-slate-50 border border-dashed border-slate-200 rounded-xl text-slate-500 text-xs font-semibold">
+              No packed or finished orders yet. Once packing starts or completes, orders appear here for review and editing.
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-slate-200 rounded-xl shadow-2xs">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-900 text-white font-extrabold uppercase text-[10px] tracking-wider">
+                    <th className="px-4 py-3">Order ID</th>
+                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Kit / Product</th>
+                    <th className="px-4 py-3 text-right">Target Qty</th>
+                    <th className="px-4 py-3 text-right">Packed Boxes</th>
+                    <th className="px-4 py-3 text-right">Dispatched</th>
+                    <th className="px-4 py-3 text-center">Status</th>
+                    <th className="px-4 py-3 text-center">Edit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 bg-white">
+                  {completedPackOrders.map((pj) => {
+                    const targetBoxes = Math.ceil((pj.orderQty || 0) / (pj.pcsPerBox || 1));
+                    return (
+                      <tr key={pj.id} className="hover:bg-slate-50/80 transition-colors font-medium text-slate-800">
+                        <td className="px-4 py-3 font-mono font-bold text-blue-800">{pj.id}</td>
+                        <td className="px-4 py-3 font-bold text-slate-900">{pj.customer}</td>
+                        <td className="px-4 py-3">
+                          <div className="font-bold text-slate-800">{pj.kitType}</div>
+                          <div className="text-[10px] text-slate-500">{pj.pcsPerBox} pcs/box</div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono">
+                          <div className="font-bold text-slate-800">{targetBoxes.toLocaleString()} Boxes</div>
+                          <div className="text-[10px] text-slate-500">{(pj.orderQty || 0).toLocaleString()} Pcs</div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-extrabold text-emerald-700">
+                          {(pj.packedBoxes || 0).toLocaleString()} Boxes
+                        </td>
+                        <td className="px-4 py-3 text-right font-bold text-indigo-700">
+                          {(pj.dispatchedBoxes || 0).toLocaleString()} Boxes
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                            pj.status === '100% Dispatched & Closed'
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : pj.status === 'Finished Packing'
+                                ? 'bg-blue-100 text-blue-800 border-blue-300'
+                                : 'bg-amber-100 text-amber-800 border-amber-300'
+                          }`}>
+                            {pj.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditPackOrder(pj)}
+                            className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg font-bold text-[11px] transition inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : allHistoryRuns.length === 0 ? (
           <div className="p-8 text-center bg-slate-50 border border-dashed border-slate-200 rounded-xl text-slate-500 text-xs font-semibold">
             No packing run sessions completed yet. Start and complete runs to see live performance audits.
           </div>
@@ -2487,8 +2689,8 @@ export const PackingView: React.FC<PackingViewProps> = ({
                     <td className="px-4 py-3">
                       {run.helpers && run.helpers.length > 0 ? (
                         <div className="flex flex-wrap gap-1">
-                          {run.helpers.map((h) => (
-                            <span key={h} className="bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded text-[10px] font-bold text-slate-700">
+                          {run.helpers.map((h, hIdx) => (
+                            <span key={`${h}-${hIdx}`} className="bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded text-[10px] font-bold text-slate-700">
                               👤 {h}
                             </span>
                           ))}
@@ -2521,6 +2723,78 @@ export const PackingView: React.FC<PackingViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Edit Completed Packing Order Modal */}
+      {editingPackOrder && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditedPackOrder}
+            className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200 animate-in fade-in duration-150"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Pencil className="w-5 h-5 text-amber-600" />
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 m-0">Edit Packing Order</h3>
+                  <p className="text-[11px] text-slate-500 m-0">
+                    {editingPackOrder.id} — {editingPackOrder.customer} ({editingPackOrder.kitType})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingPackOrder(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Total Packed Boxes</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={editPackedBoxes}
+                  onChange={(e) => setEditPackedBoxes(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Order Status</label>
+                <select
+                  value={editPackStatus}
+                  onChange={(e) => setEditPackStatus(e.target.value as PackJob['status'])}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg font-bold text-slate-900 outline-none focus:border-teal-500"
+                >
+                  <option value="Pending Queue">Pending Queue (Re-open to Active Queue)</option>
+                  <option value="Partially Packed">Partially Packed (Active Queue)</option>
+                  <option value="Finished Packing">Finished Packing (Ready for Dispatch)</option>
+                  <option value="Partially Dispatched">Partially Dispatched</option>
+                  <option value="100% Dispatched & Closed">100% Dispatched & Closed</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setEditingPackOrder(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-extrabold shadow-xs cursor-pointer flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" /> Save Changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

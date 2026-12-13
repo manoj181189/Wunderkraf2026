@@ -50,6 +50,12 @@ export const HoldModal: React.FC<HoldModalProps> = ({
   const [priority, setPriority] = useState<'Normal' | 'Urgent' | 'Critical'>('Urgent');
   const [maintenancePhone, setMaintenancePhone] = useState(contacts[0]?.phone || '+91 98250 12345');
   const [rerouteMachine, setRerouteMachine] = useState('');
+  const [submittedResult, setSubmittedResult] = useState<{
+    title: string;
+    message: string;
+    tone: 'blue' | 'red' | 'teal';
+    waUrl?: string;
+  } | null>(null);
 
   if (!isOpen) return null;
 
@@ -125,8 +131,11 @@ export const HoldModal: React.FC<HoldModalProps> = ({
       logs: [...state.logs, newLog]
     });
 
-    alert(`⏸️ Workstation [${stationName}] has been paused for: ${pauseReason}.\n\n✅ Note: No maintenance ticket was created. The operator can click "▶️ Resume" directly whenever ready!`);
-    onClose();
+    setSubmittedResult({
+      tone: 'blue',
+      title: `Workstation [${stationName}] Paused`,
+      message: `Operational pause recorded for "${pauseReason}". No false maintenance ticket was created — the operator can click "Resume" directly when ready.`
+    });
   };
 
   // 2. CONFIRM TECHNICAL BREAKDOWN (CREATES MAINTENANCE TICKET & SENDS ALERTS)
@@ -212,6 +221,7 @@ export const HoldModal: React.FC<HoldModalProps> = ({
       maintenanceIncidents: [newIncident, ...(state.maintenanceIncidents || [])]
     });
 
+    let waUrl: string | undefined;
     // Dispatch WhatsApp Notification if requested
     if (sendWhatsApp) {
       const cleanPhone = maintenancePhone.replace(/[^\d]/g, '');
@@ -229,35 +239,60 @@ export const HoldModal: React.FC<HoldModalProps> = ({
         `✅ When repaired, technician marks "Repair Handover" and the operator will verify tooling & resume production.`
       );
 
-      const waUrl = cleanPhone 
+      waUrl = cleanPhone 
         ? `https://wa.me/${cleanPhone}?text=${msg}` 
         : `https://api.whatsapp.com/send?text=${msg}`;
 
-      window.open(waUrl, '_blank');
+      try {
+        window.open(waUrl, '_blank', 'noopener,noreferrer');
+      } catch (e) {
+        console.warn('Popup blocked, providing fallback link in modal', e);
+      }
     }
 
-    alert(`🚨 Maintenance Ticket [${newIncident.id}] logged for ${stationName}.\nTechnician alert recorded.`);
-    onClose();
+    setSubmittedResult({
+      tone: 'red',
+      title: `Maintenance Ticket [${newIncident.id}] Logged`,
+      message: `${stationName} is now Held for breakdown (${reason}). Technician alert recorded.`,
+      waUrl
+    });
   };
 
   const handleConfirmReroute = () => {
     if (!rerouteMachine) return;
     const holdDesc = remarks ? `${reason}: ${remarks}` : reason;
 
-    let updatedJobs = state.jobs.map((j) => {
-      const batches = (j.runningBatches || []).map((b) => {
-        if (b.machine === stationName && (b.status === 'Running' || b.status === 'Held')) {
+    let updatedJobs = state.jobs;
+    let updatedPackJobs = state.packJobs;
+
+    if (stationName.startsWith('Packing-') || stationName.startsWith('Manual-')) {
+      updatedPackJobs = state.packJobs.map((pj) => {
+        if (pj.machine === stationName && (pj.status === 'Running' || pj.status === 'Held')) {
           return {
-            ...b,
+            ...pj,
             machine: rerouteMachine,
             status: 'Running' as const,
             holdReason: undefined
           };
         }
-        return b;
+        return pj;
       });
-      return { ...j, runningBatches: batches };
-    });
+    } else {
+      updatedJobs = state.jobs.map((j) => {
+        const batches = (j.runningBatches || []).map((b) => {
+          if (b.machine === stationName && (b.status === 'Running' || b.status === 'Held')) {
+            return {
+              ...b,
+              machine: rerouteMachine,
+              status: 'Running' as const,
+              holdReason: undefined
+            };
+          }
+          return b;
+        });
+        return { ...j, runningBatches: batches };
+      });
+    }
 
     const newLog = {
       jobId: stationName,
@@ -273,11 +308,15 @@ export const HoldModal: React.FC<HoldModalProps> = ({
     onSaveState({
       ...state,
       jobs: updatedJobs,
+      packJobs: updatedPackJobs,
       logs: [...state.logs, newLog]
     });
 
-    alert(`✅ Batch transferred from ${stationName} to ${rerouteMachine}!`);
-    onClose();
+    setSubmittedResult({
+      tone: 'teal',
+      title: `Batch Re-routed to ${rerouteMachine}`,
+      message: `Active run from ${stationName} has been transferred cleanly to ${rerouteMachine}.`
+    });
   };
 
   return (
@@ -286,12 +325,54 @@ export const HoldModal: React.FC<HoldModalProps> = ({
         holdMode === 'PAUSE' ? 'border-t-6 border-blue-600' : 'border-t-6 border-red-500'
       }`}>
         <button
-          onClick={onClose}
+          onClick={() => {
+            setSubmittedResult(null);
+            onClose();
+          }}
           className="absolute right-4 top-4 text-slate-400 hover:text-rose-600 p-1.5 rounded-lg transition hover:bg-slate-100 cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
 
+        {submittedResult ? (
+          <div className="py-4 space-y-4 text-center">
+            <div className={`w-12 h-12 rounded-full mx-auto flex items-center justify-center ${
+              submittedResult.tone === 'red'
+                ? 'bg-red-100 text-red-600'
+                : submittedResult.tone === 'teal'
+                ? 'bg-teal-100 text-teal-600'
+                : 'bg-blue-100 text-blue-600'
+            }`}>
+              <CheckCircle2 className="w-7 h-7" />
+            </div>
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900 mb-1">{submittedResult.title}</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">{submittedResult.message}</p>
+            </div>
+            {submittedResult.waUrl && (
+              <a
+                href={submittedResult.waUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2.5 bg-[#25D366] hover:bg-[#1ebc59] text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm"
+              >
+                <Send className="w-4 h-4" />
+                <span>Open WhatsApp Technician Alert</span>
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSubmittedResult(null);
+                onClose();
+              }}
+              className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
+        ) : (
+        <>
         <div className="flex items-center gap-2 mb-1">
           {holdMode === 'PAUSE' ? (
             <Coffee className="w-6 h-6 text-blue-600 shrink-0" />
@@ -602,6 +683,8 @@ export const HoldModal: React.FC<HoldModalProps> = ({
               </button>
             )}
           </div>
+        )}
+        </>
         )}
       </div>
     </div>

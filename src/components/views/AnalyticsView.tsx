@@ -755,8 +755,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ state, onBackToHub
                   className="bg-white border border-violet-300 rounded-lg px-3 py-1.5 text-xs font-bold text-slate-800 shadow-xs outline-none cursor-pointer"
                 >
                   <option value="ALL">All Operators</option>
-                  {operatorList.map((op) => (
-                    <option key={op} value={op}>{op}</option>
+                  {Array.from(new Set(operatorList)).map((op, idx) => (
+                    <option key={`${op}-${idx}`} value={op}>{op}</option>
                   ))}
                 </select>
 
@@ -1089,8 +1089,8 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ state, onBackToHub
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium">
                   {leaderboardList.length > 0 ? (
-                    leaderboardList.map((item) => (
-                      <tr key={item.operator} className="hover:bg-amber-50/40">
+                    leaderboardList.map((item, idx) => (
+                      <tr key={`${item.operator}-${idx}`} className="hover:bg-amber-50/40">
                         <td className="p-3 text-center font-black">
                           {item.rank === 1 ? (
                             <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-400 text-slate-900 shadow-xs">

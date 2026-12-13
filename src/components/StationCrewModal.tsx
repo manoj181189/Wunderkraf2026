@@ -42,20 +42,28 @@ export const StationCrewModal: React.FC<StationCrewModalProps> = ({
   if (!isOpen) return null;
 
   // Filter available helpers matching this machine's stage / department first
-  const deptHelpers = allWorkers
-    .filter((w) => w.role === 'HELPER' && (!stage || w.department?.toLowerCase() === stage.toLowerCase()))
-    .map((w) => w.name);
+  const deptHelpers = Array.from(
+    new Set(
+      allWorkers
+        .filter((w) => w.role === 'HELPER' && (!stage || w.department?.toLowerCase() === stage.toLowerCase()))
+        .map((w) => w.name)
+    )
+  );
   const helperPool = deptHelpers.length > 0
     ? deptHelpers
-    : allWorkers.filter((w) => w.role === 'HELPER').map((w) => w.name);
+    : Array.from(new Set(allWorkers.filter((w) => w.role === 'HELPER').map((w) => w.name)));
 
   // Filter available operators matching this machine's stage / department first
-  const deptOperators = allWorkers
-    .filter((w) => w.role === 'OPERATOR' && (!stage || w.department?.toLowerCase() === stage.toLowerCase()))
-    .map((w) => w.name);
+  const deptOperators = Array.from(
+    new Set(
+      allWorkers
+        .filter((w) => w.role === 'OPERATOR' && (!stage || w.department?.toLowerCase() === stage.toLowerCase()))
+        .map((w) => w.name)
+    )
+  );
   const operatorPool = deptOperators.length > 0
     ? deptOperators
-    : allWorkers.filter((w) => w.role === 'OPERATOR').map((w) => w.name);
+    : Array.from(new Set(allWorkers.filter((w) => w.role === 'OPERATOR').map((w) => w.name)));
 
   const toggleHelper = (name: string) => {
     if (selectedHelpers.includes(name)) {
@@ -131,7 +139,7 @@ export const StationCrewModal: React.FC<StationCrewModalProps> = ({
                 className="flex-1 p-2.5 bg-white border-2 border-purple-300 rounded-xl font-bold text-slate-900 outline-none focus:border-purple-600 uppercase text-xs"
               />
               <datalist id="operator-pool">
-                {operatorPool.map(op => <option key={op} value={op} />)}
+                {operatorPool.map((op, idx) => <option key={`${op}-${idx}`} value={op} />)}
               </datalist>
             </div>
             
@@ -179,7 +187,7 @@ export const StationCrewModal: React.FC<StationCrewModalProps> = ({
                   className="w-full p-2.5 bg-white border-2 border-indigo-300 rounded-xl font-bold text-slate-900 outline-none focus:border-indigo-600 uppercase text-xs"
                 />
                 <datalist id="helper-pool">
-                  {helperPool.map(hp => <option key={hp} value={hp} />)}
+                  {helperPool.map((hp, idx) => <option key={`${hp}-${idx}`} value={hp} />)}
                 </datalist>
               </div>
               <button
@@ -202,11 +210,11 @@ export const StationCrewModal: React.FC<StationCrewModalProps> = ({
 
             {/* Helper Pool Chips */}
             <div className="flex flex-wrap gap-2 p-3 bg-slate-50 border border-slate-200 rounded-2xl min-h-[50px] items-center">
-              {Array.from(new Set([...helperPool, ...selectedHelpers])).map((hName) => {
+              {Array.from(new Set([...helperPool, ...selectedHelpers])).map((hName, idx) => {
                 const isSelected = selectedHelpers.includes(hName);
                 return (
                   <button
-                    key={hName}
+                    key={`${hName}-${idx}`}
                     type="button"
                     onClick={() => toggleHelper(hName)}
                     className={`px-2.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer border ${

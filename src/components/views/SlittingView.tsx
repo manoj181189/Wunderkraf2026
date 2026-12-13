@@ -1,6 +1,6 @@
 import { autoRegisterWorker, autoRegisterCrew } from '../../lib/workerUtils';
 import React, { useState, useEffect } from 'react';
-import { ArrowLeft, RefreshCw, Play, Pause, Lock, Square, XCircle, Plus, AlertCircle, Check, Search, Tag, ShieldCheck, Layers, Eye, AlertTriangle, RotateCcw, Calendar, Clock, CheckCircle2, Filter, ArrowUp, ArrowDown, ArrowUpDown, FileSpreadsheet, Cog } from 'lucide-react';
+import { ArrowLeft, RefreshCw, Play, Pause, Lock, Square, XCircle, Plus, AlertCircle, Check, Search, Tag, ShieldCheck, Layers, Eye, AlertTriangle, RotateCcw, Calendar, Clock, CheckCircle2, Filter, ArrowUp, ArrowDown, ArrowUpDown, FileSpreadsheet, Cog, Edit, X } from 'lucide-react';
 import { FactoryState, Job, JobReelItem, ProductType, RunningBatch, OperatorRunSlice, LogEntry, PlannedLayer, ShiftHandoverRecord } from '../../types';
 import { PRODUCTS, PAPER_BRANDS, DEPT_WORKERS, PRODUCT_PREFIX_MAP } from '../../lib/constants';
 import {
@@ -59,10 +59,10 @@ export const SlittingView: React.FC<SlittingViewProps> = ({
   const productList = state.products && state.products.length > 0 ? state.products : PRODUCTS;
   const paperBrandList = state.paperBrands && state.paperBrands.length > 0 ? state.paperBrands : PAPER_BRANDS;
   const slitFloorWorkers = (state.floorWorkers || []).filter(w => w.department === 'Slitting');
-  const slitOperators = slitFloorWorkers.filter(w => w.role === 'OPERATOR').map(w => w.name);
+  const slitOperators = Array.from(new Set(slitFloorWorkers.filter(w => w.role === 'OPERATOR').map(w => w.name)));
   const slitWorkers = slitOperators.length > 0
     ? slitOperators
-    : (state.deptWorkers?.['Slitting'] || DEPT_WORKERS['Slitting'] || ['SLIT_RAMESH', 'SLIT_SURESH']);
+    : Array.from(new Set(state.deptWorkers?.['Slitting'] || DEPT_WORKERS['Slitting'] || ['SLIT_RAMESH', 'SLIT_SURESH']));
 
   const currentSupervisor = currentUser?.username || 'slit_supervisor';
 
@@ -180,17 +180,113 @@ export const SlittingView: React.FC<SlittingViewProps> = ({
     status: '',
   });
 
-  const [tableTab, setTableTab] = useState<'ALL' | 'ACTIVE' | 'CUTTING'>('ALL');
+  const [tableTab, setTableTab] = useState<'ACTIVE' | 'CUTTING' | 'ALL'>('ACTIVE');
 
   // Genealogy Modal Job State
   const [genealogyModalJob, setGenealogyModalJob] = useState<Job | null>(null);
+
+  // Completed Entry Edit Modal State
+  const [editingCompletedJob, setEditingCompletedJob] = useState<Job | null>(null);
+  const [editAvailRolls, setEditAvailRolls] = useState('');
+  const [editOutputWeightKg, setEditOutputWeightKg] = useState('');
+  const [editScrapKg, setEditScrapKg] = useState('');
+  const [editRemark, setEditRemark] = useState('');
+  const [editPaperBrand, setEditPaperBrand] = useState('');
+
+  const handleOpenEditSlittingJob = (j: Job) => {
+    setEditingCompletedJob(j);
+    setEditAvailRolls(String(j.availableRolls ?? 0));
+    setEditOutputWeightKg(String(j.outputWeightKg ?? 0));
+    setEditScrapKg(String(j.scrapKg ?? 0));
+    setEditRemark(j.customRemark || '');
+    setEditPaperBrand(j.paperBrand || 'ITC');
+  };
+
+  const handleSaveEditedSlittingJob = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCompletedJob) return;
+    const nextRolls = Math.max(0, parseInt(editAvailRolls, 10) || 0);
+    const nextOutKg = Math.max(0, parseFloat(editOutputWeightKg) || 0);
+    const nextScrapKg = Math.max(0, parseFloat(editScrapKg) || 0);
+    const totalInKg = editingCompletedJob.inputWeightKg || nextOutKg + nextScrapKg || 200;
+    const nextScrapPct = totalInKg > 0 ? Number(((nextScrapKg / totalInKg) * 100).toFixed(2)) : 0;
+
+    const updatedJobs = jobs.map((j) => {
+      if (j.id === editingCompletedJob.id) {
+        return {
+          ...j,
+          availableRolls: nextRolls,
+          outputWeightKg: nextOutKg,
+          scrapKg: nextScrapKg,
+          scrapPercent: nextScrapPct,
+          customRemark: editRemark.trim(),
+          paperBrand: editPaperBrand.trim() || j.paperBrand
+        };
+      }
+      if (j.parentJobId === editingCompletedJob.id) {
+        return {
+          ...j,
+          availableRolls: nextRolls,
+          paperBrand: editPaperBrand.trim() || j.paperBrand
+        };
+      }
+      return j;
+    });
+
+    const updatedPlans = productionPlans.map((p) => {
+      if ((editingCompletedJob.planId && p.id === editingCompletedJob.planId) || p.jobId === editingCompletedJob.id) {
+        return {
+          ...p,
+          actualScrapKg: nextScrapKg,
+          actualScrapPct: nextScrapPct
+        };
+      }
+      return p;
+    });
+
+    const editLog: LogEntry = {
+      jobId: editingCompletedJob.id,
+      product: editingCompletedJob.product,
+      stage: 'Slitting Edit',
+      machine: selectedMachine,
+      shift,
+      action: `✏️ Slitting Entry Edited by ${currentSupervisor}: Rolls=${nextRolls}, Output=${nextOutKg} KG, Scrap=${nextScrapKg} KG (${nextScrapPct}%)`,
+      worker: currentSupervisor,
+      user: currentSupervisor,
+      rawDate: new Date().toISOString().split('T')[0],
+      timestamp: new Date().toLocaleString()
+    };
+
+    onSaveState({
+      ...state,
+      jobs: updatedJobs,
+      productionPlans: updatedPlans,
+      logs: [...(state.logs || []), editLog]
+    });
+    setEditingCompletedJob(null);
+    showToast('success', `✅ Slitting Entry Updated for Job [${editingCompletedJob.id}]!`);
+  };
 
   // Shift Handover Modal State
   const [isShiftHandoverModalOpen, setIsShiftHandoverModalOpen] = useState(false);
   const [assignedHelpers, setAssignedHelpers] = useState<string[]>([]);
   const [isCrewModalOpen, setIsCrewModalOpen] = useState(false);
 
-  // Modals
+  // Modals & Inline Feedback
+  const [toastBanner, setToastBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const showToast = (type: 'success' | 'error', text: string) => {
+    setToastBanner({ type, text });
+    setTimeout(() => {
+      setToastBanner((prev) => (prev?.text === text ? null : prev));
+    }, 6000);
+  };
+  const [pendingSwitchAction, setPendingSwitchAction] = useState<{
+    mode: 'start' | 'add';
+    runningJobId: string;
+    runningReel: string;
+    targetDesc: string;
+  } | null>(null);
+
   const [isCancelConfirmOpen, setIsCancelConfirmOpen] = useState(false);
   const [cancelBatchTarget, setCancelBatchTarget] = useState<{ job: Job; batch: RunningBatch } | null>(null);
   const [isAddReelModalOpen, setIsAddReelModalOpen] = useState(false);
@@ -365,26 +461,36 @@ export const SlittingView: React.FC<SlittingViewProps> = ({
     });
   };
 
-  const handleStartNewReel = (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeStartNewReel = (autoHoldRunning: boolean = false) => {
     if (!operatorName.trim()) {
-      alert('⚠️ Mandatory: Operator Name is required!');
+      showToast('error', '⚠️ Mandatory: Operator Name is required!');
       return;
     }
 
     // Strict PPC Job Requirement
     if (!selectedPlanId) {
-      alert('⚠️ MANDATORY: कृपया आज का असाइनमेंट (Scheduled PPC Plan) सेलेक्ट करें! इसके बिना मशीन रन शुरू नहीं किया जा सकता।');
+      showToast('error', '⚠️ MANDATORY: कृपया आज का असाइनमेंट (Scheduled PPC Plan) सेलेक्ट करें! इसके बिना मशीन रन शुरू नहीं किया जा सकता।');
       return;
     }
 
-    // Single Active Job Constraint: offer automatic Hold to switch smoothly
+    const parsedJumboWeightCheck = parseFloat(jumboWeightKg) || 0;
+    if (parsedJumboWeightCheck <= 0) {
+      showToast('error', '⚠️ Mandatory: Jumbo Reel Weight (KG) is required before starting slitting!');
+      return;
+    }
+
+    // Single Active Job Constraint: offer automatic Hold to switch smoothly via inline modal
     let baseJobsList = state.jobs;
     if (currentRunningBatch) {
-      const switchConfirm = window.confirm(
-        `Job [${currentRunningBatch.job.id}] (Reel: ${currentRunningBatch.batch.reelNo || currentRunningBatch.job.reelNo}) is currently running on machine [${selectedMachine}].\n\nOnly one active job can run at a time.\nWould you like to put Job [${currentRunningBatch.job.id}] on HOLD and start this new job?`
-      );
-      if (!switchConfirm) return;
+      if (!autoHoldRunning) {
+        setPendingSwitchAction({
+          mode: 'start',
+          runningJobId: currentRunningBatch.job.id,
+          runningReel: currentRunningBatch.batch.reelNo || currentRunningBatch.job.reelNo || '',
+          targetDesc: `Plan ${selectedPlanId}`
+        });
+        return;
+      }
 
       baseJobsList = state.jobs.map((j) => {
         if (j.id !== currentRunningBatch.job.id) return j;
@@ -438,7 +544,7 @@ export const SlittingView: React.FC<SlittingViewProps> = ({
 
     const parsedJumboWeight = parseFloat(jumboWeightKg) || 0;
     if (parsedJumboWeight <= 0) {
-      alert('⚠️ Mandatory: Jumbo Reel Weight (KG) is required before starting slitting!');
+      showToast('error', '⚠️ Mandatory: Jumbo Reel Weight (KG) is required before starting slitting!');
       return;
     }
 
@@ -555,12 +661,28 @@ export const SlittingView: React.FC<SlittingViewProps> = ({
     if (existingPlanJob) {
       updatedJobs = baseJobsList.map((j) => {
         if (j.id !== existingPlanJob.id) return j;
+        const mergedReelsList = [...(j.reelsList || []), initialReelItem];
+        const mergedReelNumbers = Array.from(new Set([...(j.reelNumbers || []), effectiveReelNo])).filter(Boolean);
+        const mergedMotherReels = Array.from(
+          new Set([...(j.motherReelsAllocated || []), ...(!isHotFoilLayer && selectedMotherReelId ? [selectedMotherReelId] : [])])
+        );
         return {
           ...j,
-          ...newJob,
-          id: existingPlanJob.id,
+          paperBrand: paperBrand || j.paperBrand,
+          reelNo: mergedReelNumbers.join(', ') || effectiveReelNo,
+          reelNumbers: mergedReelNumbers,
+          reelsList: mergedReelsList,
+          gsm: effectiveGsm || j.gsm,
+          stage: j.stage === 'Planning' ? 'Slitting' : j.stage,
+          status: 'SLITTING_IN_PROGRESS',
+          inputWeightKg: (j.inputWeightKg || 0) + parsedJumboWeight,
           plannedGsms: j.plannedGsms || newJob.plannedGsms,
           plannedLayers: j.plannedLayers || newJob.plannedLayers,
+          targetLayers: j.targetLayers || newJob.targetLayers,
+          targetLengthMeters: j.targetLengthMeters || newJob.targetLengthMeters,
+          targetGlueBrand: j.targetGlueBrand || newJob.targetGlueBrand,
+          targetScrapLimitPct: j.targetScrapLimitPct ?? newJob.targetScrapLimitPct,
+          motherReelsAllocated: mergedMotherReels.length > 0 ? mergedMotherReels : j.motherReelsAllocated,
           runningBatches: [...(j.runningBatches || []), newBatch]
         };
       });
@@ -590,26 +712,29 @@ export const SlittingView: React.FC<SlittingViewProps> = ({
     setShowManualTimeOverride(false);
     setShowManualStopTimeOverride(false);
     setSelectedActiveBatchId(batchId);
-    alert(`✅ New Slitting Reel Started!\nJob ID: [${newJobId}]\nReel No: [${effectiveReelNo}]\nGSM: [${effectiveGsm}]\non ${selectedMachine}.`);
+    showToast('success', `✅ Slitting Reel Started! Job [${newJobId}] | Reel [${effectiveReelNo}] | GSM [${effectiveGsm}] on ${selectedMachine}.`);
   };
 
-  const handleConfirmAddReelToJob = () => {
+  const handleStartNewReel = (e: React.FormEvent) => {
+    e.preventDefault();
+    executeStartNewReel(false);
+  };
+
+  const executeAddReelToJob = (autoHoldRunning: boolean = false) => {
     if (!addReelJobId) {
-      alert('Please select an existing Job ID!');
+      showToast('error', '⚠️ Please select an existing Job ID!');
       return;
     }
     const targetJob = jobs.find((j) => j.id === addReelJobId);
     if (!targetJob) {
-      alert(`Job [${addReelJobId}] not found in database!`);
+      showToast('error', `⚠️ Job [${addReelJobId}] not found in database!`);
       return;
     }
     if (!addReelWorker.trim()) {
-      alert('Please enter operator name!');
+      showToast('error', '⚠️ Please enter operator name!');
       return;
     }
 
-    // Decoupled: Input Mother Jumbo Reels mounting on the unwinder is NOT restricted by output limits.
-    // The restriction applies exclusively to the final operator input "Actual Slitted Output Rolls Produced".
     const existingReelsList = targetJob.reelsList && targetJob.reelsList.length > 0
       ? targetJob.reelsList
       : getJobReelItemsBreakdown(targetJob);
@@ -617,10 +742,15 @@ export const SlittingView: React.FC<SlittingViewProps> = ({
     // If a job is currently running on Slitting-1 and is different from target job, offer to Hold it
     let baseJobsListForAdd = jobs;
     if (currentRunningBatch && currentRunningBatch.job.id !== targetJob.id) {
-      const switchConfirm = window.confirm(
-        `Job [${currentRunningBatch.job.id}] is currently running on machine [${selectedMachine}].\n\nOnly one active job can run at a time.\nWould you like to put Job [${currentRunningBatch.job.id}] on HOLD and switch to Job [${targetJob.id}]?`
-      );
-      if (!switchConfirm) return;
+      if (!autoHoldRunning) {
+        setPendingSwitchAction({
+          mode: 'add',
+          runningJobId: currentRunningBatch.job.id,
+          runningReel: currentRunningBatch.batch.reelNo || currentRunningBatch.job.reelNo || '',
+          targetDesc: `Job ${targetJob.id}`
+        });
+        return;
+      }
 
       baseJobsListForAdd = jobs.map((j) => {
         if (j.id !== currentRunningBatch.job.id) return j;
@@ -754,25 +884,32 @@ export const SlittingView: React.FC<SlittingViewProps> = ({
     setAddReelRemarks('');
     setAddReelIsHotFoilLayer(false);
     setSelectedActiveBatchId(batchId);
-    alert(`✅ Added Reel [${effectiveReelNo}] (Batch ${batchId}) to existing job [${targetJob.id}]!`);
+    showToast('success', `✅ Added Reel [${effectiveReelNo}] (Batch ${batchId}) to job [${targetJob.id}]!`);
+  };
+
+  const handleConfirmAddReelToJob = () => {
+    executeAddReelToJob(false);
   };
 
   const handleResumeSlitting = () => {
-    if (!activeBatchObj) return alert('No active or held slitting batch!');
+    if (!activeBatchObj) {
+      showToast('error', '⚠️ No active or held slitting batch selected!');
+      return;
+    }
     const { job, batch } = activeBatchObj;
-    if (batch.status === 'Running') return alert(`This job is already running on ${selectedMachine}.`);
+    if (batch.status === 'Running') {
+      showToast('error', `ℹ️ Job [${job.id}] is already running on ${selectedMachine}.`);
+      return;
+    }
 
     // Single active job constraint: cannot resume if another job is currently Running on Slitting-1
     const otherRunning = activeBatches.find(
       (b) => b.batch.status === 'Running' && b.job.id !== job.id
     );
     if (otherRunning) {
-      alert(
-        `⚠️ Single Active Job Constraint:
-
-Job [${otherRunning.job.id}] (Reel: ${otherRunning.batch.reelNo || otherRunning.job.reelNo}) is already running on machine [${selectedMachine}]!
-
-Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id}] first!`
+      showToast(
+        'error',
+        `⚠️ Single Active Job Constraint: Job [${otherRunning.job.id}] is already Running on ${selectedMachine}. Hold or Finish it first!`
       );
       return;
     }
@@ -828,7 +965,7 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
       logs: [...state.logs, newLog]
     });
 
-    alert(`▶️ Slitting Job [${job.id}] resumed to RUNNING state!`);
+    showToast('success', `▶️ Slitting Job [${job.id}] resumed to RUNNING state!`);
   };
 
   const handleConfirmShiftHandover = (handoverData: {
@@ -942,17 +1079,23 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
     if (handoverData.helpers && handoverData.helpers.length > 0) setAssignedHelpers(handoverData.helpers);
     setShift(handoverData.nextShift as 'DAY' | 'NIGHT');
     setIsShiftHandoverModalOpen(false);
-    alert(`✅ Shift Handover Complete! Ongoing batch transferred from ${batch.worker} to ${handoverData.relievedByOperator} without stopping. ${handoverData.sliceProducedQty} Slit Rolls locked to ${batch.worker}.`);
+    showToast('success', `✅ Shift Handover Complete! Batch transferred from ${batch.worker} to ${handoverData.relievedByOperator} (${handoverData.sliceProducedQty} Slit Rolls locked).`);
   };
 
   const handleCompleteSlitting = (bypassWarning = false, bypassOutputLimit = false) => {
-    if (!activeBatchObj) return alert('No active slitting batch to finish!');
+    if (!activeBatchObj) {
+      showToast('error', '⚠️ No active slitting batch selected to finish!');
+      return;
+    }
     const rollsCount = parseInt(outputRolls, 10) || 0;
     const weightKg = parseFloat(outputWeightKg) || 0;
 
-    if (rollsCount <= 0) return alert('Please enter output rolls count (at least 1)!');
+    if (rollsCount <= 0) {
+      showToast('error', '⚠️ Mandatory Field Missing: Enter Output Slit Rolls Count (at least 1)!');
+      return;
+    }
     if (weightKg <= 0) {
-      alert('⚠️ Mandatory Field Missing: Output Weight in KG is required before finishing slitting!');
+      showToast('error', '⚠️ Mandatory Field Missing: Output Weight in KG is required before finishing slitting!');
       return;
     }
 
@@ -1007,19 +1150,9 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
 
     // Strict physical impossibility check
     if (weightKg > inputWeight) {
-      alert(
-        `⛔ Physical Impossibility Error!
-
-` +
-        `• Jumbo Reel Input Weight: ${inputWeight} KG
-` +
-        `• Entered Output Weight: ${weightKg} KG
-
-` +
-        `If 200 KG raw material was given, how can output be 210 KG? Output weight can never exceed input weight (${inputWeight} KG). It can be less due to wastage.
-
-` +
-        `Please check the correct scale weight and enter!`
+      showToast(
+        'error',
+        `⛔ Physical Impossibility: Output Weight (${weightKg} KG) cannot exceed Jumbo Reel Input Weight (${inputWeight} KG). Check scale reading.`
       );
       return;
     }
@@ -1028,11 +1161,9 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
     const finalScrapKg = scrapKgInput.trim() !== '' ? Math.max(0, parseFloat(scrapKgInput) || 0) : calculatedScrapKg;
 
     if (weightKg + finalScrapKg > inputWeight + 0.1) {
-      alert(
-        `⛔ Weight Balance Error!\n\n` +
-        `Output weight (${weightKg} KG) + Wastage scrap (${finalScrapKg} KG) = ${(weightKg + finalScrapKg).toFixed(1)} KG\n` +
-        `This total input weight (${inputWeight} KG) is greater than!\n\n` +
-        `Please enter correct output and scrap weight!`
+      showToast(
+        'error',
+        `⛔ Weight Balance Error: Output (${weightKg} KG) + Scrap (${finalScrapKg} KG) = ${(weightKg + finalScrapKg).toFixed(1)} KG exceeds Input (${inputWeight} KG).`
       );
       return;
     }
@@ -1131,18 +1262,26 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
 
     const finalJobObj = updatedJobs.find((j) => j.id === job.id);
     const effectiveAvailRolls = finalJobObj?.availableRolls || rollsCount;
-    // Propagate completed slit rolls & status to child jobs if this was a parent job
-    updatedJobs = updatedJobs.map((cj) => {
-      if (cj.parentJobId === job.id) {
-        return {
-          ...cj,
-          status: 'READY_FOR_CUTTING',
-          stage: 'Slitting Completed',
-          availableRolls: effectiveAvailRolls
-        };
-      }
-      return cj;
-    });
+    const completedLayersCount = finalJobObj?.reelsList?.filter((r) => (r.rolls || 0) > 0).length || 0;
+    const isJobAllLayersDone =
+      completedLayersCount >= targetLayers ||
+      finalJobObj?.stage === 'Slitting Completed' ||
+      finalJobObj?.status === 'READY_FOR_CUTTING';
+
+    // Only propagate READY_FOR_CUTTING to child jobs when ALL planned layers of slitting are complete
+    if (isJobAllLayersDone) {
+      updatedJobs = updatedJobs.map((cj) => {
+        if (cj.parentJobId === job.id) {
+          return {
+            ...cj,
+            status: 'READY_FOR_CUTTING',
+            stage: 'Slitting Completed',
+            availableRolls: effectiveAvailRolls
+          };
+        }
+        return cj;
+      });
+    }
 
     const targetPlanId = job.planId || selectedPlanId;
     updatedPlans = productionPlans.map((p) => {
@@ -1153,7 +1292,7 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
 
         return {
           ...p,
-          status: 'Completed' as const,
+          status: isJobAllLayersDone ? ('Completed' as const) : ('In-Progress' as const),
           actualLayersUsed: finalLayers,
           actualMetersSlit: Number(actualSlitLengthMeters) || p.targetLengthMeters,
           actualScrapKg: finalScrapKg,
@@ -1193,13 +1332,13 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
     setShowManualTimeOverride(false);
     setShowManualStopTimeOverride(false);
     setSelectedActiveBatchId('');
-    alert(`✅ Slitting Finished!\n• Output: ${rollsCount} Rolls (${weightKg} KG)\n• Jumbo Loaded: ${inputWeight} KG\n• Scrap Wastage: ${finalScrapKg} KG (${finalScrapPercent}%)\nLogged to Total Traceability and Inventory!`);
+    showToast('success', `✅ Slitting Finished! Output: ${rollsCount} Rolls (${weightKg} KG) | Scrap: ${finalScrapKg} KG (${finalScrapPercent}%).`);
   };
 
   const handleConfirmCancelRun = (targetOverride?: { job: Job; batch: RunningBatch }) => {
     const target = targetOverride || cancelBatchTarget || activeBatchObj;
     if (!target) {
-      alert('⚠️ No active batch selected to cancel.');
+      showToast('error', '⚠️ No active batch selected to cancel.');
       return;
     }
     const { job, batch } = target;
@@ -1283,7 +1422,7 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
     setOutputRolls('');
     setOutputWeightKg('');
     setScrapKgInput('');
-    alert(`✅ Slitting run #${batch.batchId} for Job [${job.id}] successfully cancelled and removed. Mother Reels released.`);
+    showToast('success', `✅ Slitting run #${batch.batchId} for Job [${job.id}] cancelled and Mother Reels released.`);
   };
 
   return (
@@ -1311,6 +1450,19 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
           </div>
         </div>
       </div>
+
+      {toastBanner && (
+        <div className={`px-4 py-3 rounded-xl text-xs font-extrabold flex items-center justify-between shadow-sm border ${
+          toastBanner.type === 'error'
+            ? 'bg-rose-50 border-rose-300 text-rose-800'
+            : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+        }`}>
+          <span>{toastBanner.text}</span>
+          <button type="button" onClick={() => setToastBanner(null)} className="underline text-[11px] cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Machine Breakdown & Technician Live Attendance Banner */}
       <div className="mb-4">
@@ -1565,8 +1717,10 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
                     </label>
                     <span className="text-[10px] font-extrabold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200" title="Remaining allowed based on PPC plan target and previously completed runs">
                       Remaining Allowed: {(() => {
-                        const targetPlan = activeBatchObj ? (productionPlans.find(p => p.id === activeBatchObj.job.planId) || activeBatchObj.job) : null;
-                        const ppcPlannedTarget = targetPlan?.targetLayers || 8;
+                        const targetPlan = activeBatchObj ? productionPlans.find(p => p.id === activeBatchObj.job.planId) : null;
+                        const targetLayers = targetPlan?.targetLayers || activeBatchObj?.job.targetLayers || 8;
+                        const expectedRollsPerLayer = (targetPlan as any)?.rollsPerLayer || 20;
+                        const ppcPlannedTarget = (targetPlan as any)?.plannedRolls || (targetLayers * expectedRollsPerLayer);
                         const totalSlitOutputSoFar = activeBatchObj
                           ? (activeBatchObj.job.reelsList && activeBatchObj.job.reelsList.length > 0
                               ? activeBatchObj.job.reelsList
@@ -1584,30 +1738,16 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
                   </div>
                   <input
                     type="number"
-                    max={(() => {
-                      const targetPlan = activeBatchObj ? (productionPlans.find(p => p.id === activeBatchObj.job.planId) || activeBatchObj.job) : null;
-                      const ppcPlannedTarget = targetPlan?.targetLayers || 8;
-                      const totalSlitOutputSoFar = activeBatchObj
-                        ? (activeBatchObj.job.reelsList && activeBatchObj.job.reelsList.length > 0
-                            ? activeBatchObj.job.reelsList
-                            : getJobReelItemsBreakdown(activeBatchObj.job)
-                          ).reduce((sum, r) => {
-                            if (r.batchId === activeBatchObj.batch.batchId || (activeBatchObj.batch.reelNo && r.reelNo === activeBatchObj.batch.reelNo)) {
-                              return sum;
-                            }
-                            return sum + (r.rolls || 0);
-                          }, 0)
-                        : 0;
-                      return Math.max(0, ppcPlannedTarget - totalSlitOutputSoFar);
-                    })()}
                     min={1}
                     value={outputRolls}
                     onChange={(e) => setOutputRolls(e.target.value)}
-                    placeholder="e.g. 1"
+                    placeholder="e.g. 20"
                     className={`w-full px-3 py-2 bg-white border rounded-lg text-xs font-bold text-slate-800 outline-none transition ${
                       (() => {
-                        const targetPlan = activeBatchObj ? (productionPlans.find(p => p.id === activeBatchObj.job.planId) || activeBatchObj.job) : null;
-                        const ppcPlannedTarget = targetPlan?.targetLayers || 8;
+                        const targetPlan = activeBatchObj ? productionPlans.find(p => p.id === activeBatchObj.job.planId) : null;
+                        const targetLayers = targetPlan?.targetLayers || activeBatchObj?.job.targetLayers || 8;
+                        const expectedRollsPerLayer = (targetPlan as any)?.rollsPerLayer || 20;
+                        const ppcPlannedTarget = (targetPlan as any)?.plannedRolls || (targetLayers * expectedRollsPerLayer);
                         const totalSlitOutputSoFar = activeBatchObj
                           ? (activeBatchObj.job.reelsList && activeBatchObj.job.reelsList.length > 0
                               ? activeBatchObj.job.reelsList
@@ -1622,13 +1762,15 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
                         const remainingAllowed = Math.max(0, ppcPlannedTarget - totalSlitOutputSoFar);
                         return (parseInt(outputRolls, 10) || 0) > remainingAllowed;
                       })()
-                        ? 'border-rose-500 bg-rose-50 ring-2 ring-rose-400 text-rose-900'
+                        ? 'border-amber-500 bg-amber-50 ring-2 ring-amber-300 text-amber-900'
                         : 'border-emerald-300 focus:border-emerald-500'
                     }`}
                   />
                   {(() => {
-                    const targetPlan = activeBatchObj ? (productionPlans.find(p => p.id === activeBatchObj.job.planId) || activeBatchObj.job) : null;
-                    const ppcPlannedTarget = targetPlan?.targetLayers || 8;
+                    const targetPlan = activeBatchObj ? productionPlans.find(p => p.id === activeBatchObj.job.planId) : null;
+                    const targetLayers = targetPlan?.targetLayers || activeBatchObj?.job.targetLayers || 8;
+                    const expectedRollsPerLayer = (targetPlan as any)?.rollsPerLayer || 20;
+                    const ppcPlannedTarget = (targetPlan as any)?.plannedRolls || (targetLayers * expectedRollsPerLayer);
                     const totalSlitOutputSoFar = activeBatchObj
                       ? (activeBatchObj.job.reelsList && activeBatchObj.job.reelsList.length > 0
                           ? activeBatchObj.job.reelsList
@@ -1644,8 +1786,8 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
                     const isExceeded = (parseInt(outputRolls, 10) || 0) > remainingAllowed;
                     if (!isExceeded) return null;
                     return (
-                      <span className="text-[10px] font-black text-rose-600 block mt-1">
-                        ⛔ Entered current run output ({outputRolls} rolls) exceeds the remaining allowed quota of {remainingAllowed} rolls for this job!
+                      <span className="text-[10px] font-black text-amber-700 block mt-1">
+                        ⚠️ Entered output ({outputRolls} rolls) exceeds planned remaining estimate ({remainingAllowed} rolls). Supervisor confirmation will be asked on Finish.
                       </span>
                     );
                   })()}
@@ -1765,9 +1907,7 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
                 <button
                   type="button"
                   onClick={() => handleCompleteSlitting(false)}
-                  disabled={parsedOutWeight > activeInputWeight}
-                  title={parsedOutWeight > activeInputWeight ? 'Physical impossibility: Output weight exceeds input!' : 'Finish and record slit rolls'}
-                  className="py-2.5 bg-[#2f855a] hover:bg-[#276749] disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1 cursor-pointer"
+                  className="py-2.5 bg-[#2f855a] hover:bg-[#276749] text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1 cursor-pointer shadow-xs"
                 >
                   <Square className="w-3.5 h-3.5" /> Finish Slitting
                 </button>
@@ -1778,7 +1918,7 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
                       setCancelBatchTarget(activeBatchObj);
                       setIsCancelConfirmOpen(true);
                     } else {
-                      alert('⚠️ No active slitting batch selected to cancel.');
+                      showToast('error', '⚠️ No active slitting batch selected to cancel.');
                     }
                   }}
                   className="py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1 cursor-pointer shadow-xs"
@@ -1919,18 +2059,19 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
                     const linkedJob = jobs.find((j) => j.planId === p.id || j.id === p.jobId);
                     if (linkedJob) {
                       const targetLayers = p.targetLayers || linkedJob.targetLayers || 8;
-                      const completedReelsCount = linkedJob.reelsList?.length || 0;
-                      const hasAllLayers = (completedReelsCount >= targetLayers && targetLayers > 0) || (linkedJob.availableRolls !== undefined && linkedJob.availableRolls >= targetLayers);
-                      const isStageDone = 
-                        linkedJob.stage === 'Slitting Completed' || 
-                        linkedJob.stage === 'Cutting' || 
-                        linkedJob.stage === 'Forming' || 
-                        linkedJob.stage === 'QC' || 
-                        linkedJob.stage === 'Packing' || 
+                      const completedReelsCount = (linkedJob.reelsList || []).filter(r => (r.rolls || 0) > 0).length;
+                      const hasAllLayers = completedReelsCount >= targetLayers && targetLayers > 0;
+                      const isStageDone =
+                        linkedJob.stage === 'Slitting Completed' ||
+                        linkedJob.stage === 'Cutting' ||
+                        linkedJob.stage === 'Cutting Completed' ||
+                        linkedJob.stage === 'Forming' ||
+                        linkedJob.stage === 'QC' ||
+                        linkedJob.stage === 'Packing' ||
                         linkedJob.stage === 'Dispatched' ||
-                        linkedJob.status === 'READY_FOR_CUTTING' || 
-                        linkedJob.status === 'CUTTING_IN_PROGRESS' || 
-                        linkedJob.status === 'CUTTING_COMPLETED' || 
+                        linkedJob.status === 'READY_FOR_CUTTING' ||
+                        linkedJob.status === 'CUTTING_IN_PROGRESS' ||
+                        linkedJob.status === 'CUTTING_COMPLETED' ||
                         linkedJob.status === 'Completed';
                       if (hasAllLayers || isStageDone) return false;
                     }
@@ -2556,17 +2697,18 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
 
           const targetPlan = j.planId ? productionPlans.find((p) => p.id === j.planId) : null;
           const plannedLayers = targetPlan?.targetLayers || j.targetLayers || 8;
-          const completedReelsCount = j.reelsList?.length || 0;
-          const isCompletedSentToCutting = 
-            j.stage === 'Slitting Completed' || 
-            j.stage === 'Cutting' || 
-            j.stage === 'Forming' || 
-            j.stage === 'QC' || 
-            j.stage === 'Packing' || 
+          const completedReelsCount = (j.reelsList || []).filter((r) => (r.rolls || 0) > 0).length;
+          const isCompletedSentToCutting =
+            j.stage === 'Slitting Completed' ||
+            j.stage === 'Cutting' ||
+            j.stage === 'Cutting Completed' ||
+            j.stage === 'Forming' ||
+            j.stage === 'QC' ||
+            j.stage === 'Packing' ||
             j.stage === 'Dispatched' ||
-            j.status === 'READY_FOR_CUTTING' || 
-            j.status === 'CUTTING_IN_PROGRESS' || 
-            j.status === 'CUTTING_COMPLETED' || 
+            j.status === 'READY_FOR_CUTTING' ||
+            j.status === 'CUTTING_IN_PROGRESS' ||
+            j.status === 'CUTTING_COMPLETED' ||
             j.status === 'Completed' ||
             (completedReelsCount >= plannedLayers && plannedLayers > 0);
 
@@ -2709,24 +2851,24 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
                 <div className="flex items-center gap-1 p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
                   <button
                     type="button"
-                    onClick={() => setTableTab('ALL')}
-                    className={`px-2 py-1 text-[11px] rounded transition cursor-pointer ${tableTab === 'ALL' ? 'bg-white text-blue-900 font-extrabold shadow-2xs' : 'text-slate-600 hover:text-slate-900 font-semibold'}`}
-                  >
-                    All Register ({processedJobs.length})
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setTableTab('ACTIVE')}
                     className={`px-2 py-1 text-[11px] rounded transition cursor-pointer flex items-center gap-1 ${tableTab === 'ACTIVE' ? 'bg-white text-blue-900 font-extrabold shadow-2xs' : 'text-slate-600 hover:text-slate-900 font-semibold'}`}
                   >
-                    <span>⚡ In Slitting ({processedJobs.filter(i => i.isSlittingActive).length})</span>
+                    <span>⚡ Active In-Slitting ({processedJobs.filter(i => i.isSlittingActive).length})</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setTableTab('CUTTING')}
-                    className={`px-2 py-1 text-[11px] rounded transition cursor-pointer flex items-center gap-1 ${tableTab === 'CUTTING' ? 'bg-white text-emerald-900 font-extrabold shadow-2xs' : 'text-slate-600 hover:text-slate-900 font-semibold'}`}
+                    className={`px-2 py-1 text-[11px] rounded transition cursor-pointer flex items-center gap-1 ${tableTab === 'CUTTING' ? 'bg-emerald-700 text-white font-extrabold shadow-2xs' : 'text-slate-600 hover:text-slate-900 font-semibold'}`}
                   >
-                    <span>✅ In Cutting ({processedJobs.filter(i => i.isCompletedSentToCutting).length})</span>
+                    <span>✅ Completed / Edit ({processedJobs.filter(i => i.isCompletedSentToCutting).length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTableTab('ALL')}
+                    className={`px-2 py-1 text-[11px] rounded transition cursor-pointer ${tableTab === 'ALL' ? 'bg-white text-blue-900 font-extrabold shadow-2xs' : 'text-slate-600 hover:text-slate-900 font-semibold'}`}
+                  >
+                    All ({processedJobs.length})
                   </button>
                 </div>
 
@@ -3002,17 +3144,30 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
                           )}
                         </td>
                         <td className="p-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setGenealogyModalJob(j);
-                            }}
-                            className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-[11px] transition shadow-xs inline-flex items-center gap-1 cursor-pointer"
-                            title="Track Lot & Shift-wise Genealogy History (ऑपरेटर एवं शिफ्ट वार सम्पूर्ण विवरण)"
-                          >
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>Track Lot</span>
-                          </button>
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setGenealogyModalJob(j);
+                              }}
+                              className="px-2 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-[11px] transition shadow-xs inline-flex items-center gap-1 cursor-pointer"
+                              title="Track Lot & Shift-wise Genealogy History (ऑपरेटर एवं शिफ्ट वार सम्पूर्ण विवरण)"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span>Track Lot</span>
+                            </button>
+                            {item.isCompletedSentToCutting && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditSlittingJob(j)}
+                                className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg font-bold text-[11px] transition inline-flex items-center gap-1 cursor-pointer"
+                                title="Edit Completed Slitting Entry"
+                              >
+                                <Edit className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -3590,6 +3745,130 @@ Only one job can run at a time. Please Hold or Finish job [${otherRunning.job.id
                 className="px-5 py-2.5 text-xs font-black text-white bg-rose-600 hover:bg-rose-700 rounded-xl cursor-pointer shadow-md flex items-center gap-1.5 transition"
               >
                 <Check className="w-4 h-4" /> Authorize Deviation & Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* COMPLETED SLITTING JOB EDIT MODAL */}
+      {editingCompletedJob && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form onSubmit={handleSaveEditedSlittingJob} className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Edit className="w-4 h-4 text-amber-600" />
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 m-0">Edit Completed Slitting Entry</h3>
+                  <p className="text-[11px] text-slate-500 m-0 font-mono">{editingCompletedJob.id} • {editingCompletedJob.product}</p>
+                </div>
+              </div>
+              <button type="button" onClick={() => setEditingCompletedJob(null)} className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Slit Rolls Available (Cutting Queue):</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={editAvailRolls}
+                  onChange={(e) => setEditAvailRolls(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-bold"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Output Weight (KG):</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  value={editOutputWeightKg}
+                  onChange={(e) => setEditOutputWeightKg(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-bold"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Scrap Wastage (KG):</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  value={editScrapKg}
+                  onChange={(e) => setEditScrapKg(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-bold"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Paper Mill / Brand:</label>
+                <input
+                  type="text"
+                  value={editPaperBrand}
+                  onChange={(e) => setEditPaperBrand(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-bold"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block font-bold text-slate-700 mb-1">Remarks / Lot Note:</label>
+                <input
+                  type="text"
+                  value={editRemark}
+                  onChange={(e) => setEditRemark(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button type="button" onClick={() => setEditingCompletedJob(null)} className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">
+                Cancel
+              </button>
+              <button type="submit" className="px-4 py-2 text-xs font-extrabold text-white bg-amber-600 hover:bg-amber-700 rounded-lg cursor-pointer">
+                Save Changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Hold Running Job & Switch Confirmation Modal */}
+      {pendingSwitchAction && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-amber-200">
+            <div className="flex items-center gap-2.5 text-amber-600 mb-2">
+              <Pause className="w-6 h-6" />
+              <h3 className="text-base font-extrabold text-slate-900 m-0">Hold Running Job & Switch?</h3>
+            </div>
+            <p className="text-xs text-slate-600 mb-5 leading-relaxed">
+              Job <strong>[{pendingSwitchAction.runningJobId}]</strong> {pendingSwitchAction.runningReel ? `(Reel: ${pendingSwitchAction.runningReel})` : ''} is currently <strong>Running</strong> on <strong>{selectedMachine}</strong>. Only one active job can run at a time. Put it on <strong>HOLD</strong> and start <strong>{pendingSwitchAction.targetDesc}</strong>?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingSwitchAction(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const mode = pendingSwitchAction.mode;
+                  setPendingSwitchAction(null);
+                  if (mode === 'start') {
+                    executeStartNewReel(true);
+                  } else {
+                    executeAddReelToJob(true);
+                  }
+                }}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-extrabold cursor-pointer"
+              >
+                Hold Running Job & Switch
               </button>
             </div>
           </div>

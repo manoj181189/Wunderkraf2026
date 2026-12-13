@@ -790,10 +790,10 @@ export const ShiftHandoverModal: React.FC<ShiftHandoverModalProps> = ({
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 outline-none focus:border-blue-500"
                 >
                   <option value="">-- Select Operator --</option>
-                  {availableWorkers
+                  {Array.from(new Set(availableWorkers))
                     .filter((w) => w.trim().toLowerCase() !== batch.worker.trim().toLowerCase())
-                    .map((w) => (
-                      <option key={w} value={w}>
+                    .map((w, idx) => (
+                      <option key={`${w}-${idx}`} value={w}>
                         {w}
                       </option>
                     ))}
@@ -867,9 +867,9 @@ export const ShiftHandoverModal: React.FC<ShiftHandoverModalProps> = ({
                 {incomingHelpers.length === 0 ? (
                   <span className="text-xs text-slate-400 italic">No helper selected (Single operator)</span>
                 ) : (
-                  incomingHelpers.map((h) => (
+                  incomingHelpers.map((h, idx) => (
                     <span
-                      key={h}
+                      key={`${h}-${idx}`}
                       className="inline-flex items-center gap-1 bg-indigo-50 text-indigo-900 border border-indigo-200 px-2 py-1 rounded-md text-xs font-bold"
                     >
                       <span>🤝 {h}</span>
@@ -888,12 +888,12 @@ export const ShiftHandoverModal: React.FC<ShiftHandoverModalProps> = ({
 
               {/* Quick Add Helper buttons */}
               <div className="flex flex-wrap gap-1 pt-1">
-                {availableHelpers
+                {Array.from(new Set(availableHelpers))
                   .filter((h) => !incomingHelpers.includes(h))
                   .slice(0, 5)
-                  .map((h) => (
+                  .map((h, idx) => (
                     <button
-                      key={h}
+                      key={`${h}-${idx}`}
                       type="button"
                       onClick={() => handleAddHelper(h)}
                       className="text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold px-2 py-0.5 rounded border border-slate-300 transition cursor-pointer flex items-center gap-0.5"

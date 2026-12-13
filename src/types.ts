@@ -766,6 +766,7 @@ export interface ProductionPlan {
   isMultiCustomerSplit?: boolean;
   customerAllocations?: { customerName: string; allocatedQty: number; childJobId?: string }[];
   isAuthoritativeMasterEdit?: boolean;
+  reopenedManually?: boolean;
   updatedAt?: string;
 }
 

@@ -717,8 +717,8 @@ export const LiveFloorManpowerTracker: React.FC<LiveFloorManpowerTrackerProps> =
                   </td>
                 </tr>
               ) : (
-                filteredWorkers.map((w) => (
-                  <tr key={w.id} className="hover:bg-slate-50/80 transition">
+                filteredWorkers.map((w, idx) => (
+                  <tr key={`${w.id || w.name}-${idx}`} className="hover:bg-slate-50/80 transition">
                     <td className="p-3 font-black text-slate-900 flex items-center gap-2">
                       <div
                         className={`w-7 h-7 rounded-full text-white font-black text-xs flex items-center justify-center shrink-0 ${
@@ -892,9 +892,9 @@ export const LiveFloorManpowerTracker: React.FC<LiveFloorManpowerTrackerProps> =
                   {editingStation.currentHelpers.length === 0 ? (
                     <span className="text-xs text-slate-400 italic">No Helper</span>
                   ) : (
-                    editingStation.currentHelpers.map((h) => (
+                    editingStation.currentHelpers.map((h, idx) => (
                       <span
-                        key={h}
+                        key={`${h}-${idx}`}
                         className="inline-flex items-center gap-1 bg-amber-100 text-amber-950 font-bold text-xs px-2 py-0.5 rounded border border-amber-300"
                       >
                         <span>🤝 {h}</span>
@@ -963,9 +963,9 @@ export const LiveFloorManpowerTracker: React.FC<LiveFloorManpowerTrackerProps> =
                 <div className="flex flex-wrap gap-1">
                   {workers
                     .filter((w) => w.role === 'HELPER' && !editingStation.currentHelpers.includes(w.name))
-                    .map((w) => (
+                    .map((w, idx) => (
                       <button
-                        key={w.id}
+                        key={`${w.id || w.name}-${idx}`}
                         onClick={() =>
                           setEditingStation({
                             ...editingStation,
